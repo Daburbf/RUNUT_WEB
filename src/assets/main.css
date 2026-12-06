@@ -138,20 +138,11 @@ summary.summary-plain::marker { content: ''; }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]),
   html:not([data-theme="light"]) body {
-    background: #0e0e0e;
-    color: #f5f5f5;
+    background: #0e0e0e !important;
+    color: #f5f5f5 !important;
     color-scheme: dark;
   }
-}
 
-html[data-theme="dark"],
-html[data-theme="dark"] body {
-  background: #0e0e0e;
-  color: #f5f5f5;
-  color-scheme: dark;
-}
-
-@media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) {
     /* Palet sorotan & ringkasan Dark Mode (Muted, rendah silau, kontras nyaman di #161616) */
     --hl-ai-color: #7fa3c4;
@@ -262,7 +253,38 @@ html[data-theme="dark"] body {
   html:not([data-theme="light"]) ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); }
 }
 
-/* Override eksplisit saat pengguna memilih mode gelap pada OS mode terang */
+/* Override eksplisit lengkap saat pengguna memilih mode gelap (data-theme="dark") */
+html[data-theme="dark"],
+html[data-theme="dark"] body {
+  background: #0e0e0e !important;
+  color: #f5f5f5 !important;
+  color-scheme: dark;
+}
+html[data-theme="dark"] {
+  --hl-ai-color: #7fa3c4;
+  --hl-ai-bg: rgba(127, 163, 196, 0.14);
+  --hl-ai-text: #bfd4e8;
+
+  --hl-strong-color: #c97a73;
+  --hl-strong-bg: rgba(201, 122, 115, 0.15);
+  --hl-strong-text: #e8beb9;
+
+  --hl-citation-color: #c9936b;
+  --hl-citation-bg: rgba(201, 147, 107, 0.14);
+  --hl-citation-text: #e8cbb4;
+
+  --hl-sim-color: #c4ad6e;
+  --hl-sim-bg: rgba(196, 173, 110, 0.14);
+  --hl-sim-text: #e3d6b1;
+
+  --hl-safe-color: #6fa888;
+  --hl-safe-bg: rgba(111, 168, 136, 0.14);
+  --hl-safe-text: #b5d9c4;
+
+  --hl-neutral-color: #9a9aa1;
+  --hl-neutral-bg: rgba(154, 154, 161, 0.14);
+  --hl-neutral-text: #d4d4d8;
+}
 html[data-theme="dark"] .bg-white { background-color: #161616 !important; color: #f5f5f5; }
 html[data-theme="dark"] .bg-white\/95 { background-color: rgba(14, 14, 14, 0.95) !important; color: #f5f5f5; }
 html[data-theme="dark"] .bg-\[\#F2F2F2\],
@@ -275,22 +297,52 @@ html[data-theme="dark"] .bg-\[\#FFF7F4\],
 html[data-theme="dark"] .bg-\[\#FFFDFC\] { background-color: #261714 !important; color: #f5f5f5; }
 html[data-theme="dark"] .bg-black { background-color: #242424 !important; color: #f5f5f5; }
 html[data-theme="dark"] .qr-keep-light { background-color: #ffffff !important; }
-html[data-theme="dark"] .text-black { color: #f5f5f5 !important; }
+html[data-theme="dark"] .text-black,
+html[data-theme="dark"] .hover\:text-black:hover,
+html[data-theme="dark"] .group:hover .group-hover\:text-black { color: #f5f5f5 !important; }
+html[data-theme="dark"] .text-black\/85 { color: rgba(245, 245, 245, 0.9) !important; }
 html[data-theme="dark"] .text-black\/80 { color: rgba(245, 245, 245, 0.86) !important; }
+html[data-theme="dark"] .text-black\/75 { color: rgba(245, 245, 245, 0.82) !important; }
 html[data-theme="dark"] .text-black\/70 { color: rgba(245, 245, 245, 0.78) !important; }
+html[data-theme="dark"] .text-black\/65 { color: rgba(245, 245, 245, 0.72) !important; }
 html[data-theme="dark"] .text-black\/60 { color: rgba(245, 245, 245, 0.68) !important; }
 html[data-theme="dark"] .text-black\/55 { color: rgba(245, 245, 245, 0.64) !important; }
 html[data-theme="dark"] .text-black\/50 { color: rgba(245, 245, 245, 0.6) !important; }
+html[data-theme="dark"] .text-black\/45 { color: rgba(245, 245, 245, 0.55) !important; }
+html[data-theme="dark"] .text-black\/40 { color: rgba(245, 245, 245, 0.5) !important; }
+html[data-theme="dark"] .text-black\/30 { color: rgba(245, 245, 245, 0.45) !important; }
+html[data-theme="dark"] .text-black\/20 { color: rgba(245, 245, 245, 0.35) !important; }
+html[data-theme="dark"] .placeholder\:text-black\/30::placeholder,
+html[data-theme="dark"] .placeholder\:text-black\/40::placeholder { color: rgba(245, 245, 245, 0.45) !important; }
 html[data-theme="dark"] .border-black { border-color: rgba(255, 255, 255, 0.28) !important; }
+html[data-theme="dark"] .border-black\/40 { border-color: rgba(255, 255, 255, 0.36) !important; }
 html[data-theme="dark"] .border-black\/30 { border-color: rgba(255, 255, 255, 0.28) !important; }
 html[data-theme="dark"] .border-black\/25 { border-color: rgba(255, 255, 255, 0.24) !important; }
 html[data-theme="dark"] .border-black\/20 { border-color: rgba(255, 255, 255, 0.2) !important; }
 html[data-theme="dark"] .border-black\/15 { border-color: rgba(255, 255, 255, 0.16) !important; }
 html[data-theme="dark"] .border-black\/10 { border-color: rgba(255, 255, 255, 0.12) !important; }
+html[data-theme="dark"] .divide-black\/10 > :not([hidden]) ~ :not([hidden]) { border-color: rgba(255, 255, 255, 0.12) !important; }
 html[data-theme="dark"] .hover\:bg-\[\#F2F2F2\]:hover { background-color: #262626 !important; color: #f5f5f5 !important; }
 html[data-theme="dark"] .hover\:bg-black:hover { background-color: #2e2e2e !important; color: #ffffff !important; }
+html[data-theme="dark"] .hover\:border-black:hover { border-color: rgba(255, 255, 255, 0.6) !important; }
 html[data-theme="dark"] input,
 html[data-theme="dark"] textarea,
 html[data-theme="dark"] select { background-color: #161616; color: #f5f5f5; border-color: rgba(255, 255, 255, 0.28); }
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder { color: rgba(245, 245, 245, 0.45); }
+html[data-theme="dark"] .swiss-grid-pattern {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+}
+html[data-theme="dark"] .swiss-dots {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.1) 1.2px, transparent 1.2px);
+}
+html[data-theme="dark"] .swiss-diagonal {
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 10px);
+}
+html[data-theme="dark"] mark.swiss-mark:hover {
+  outline-color: rgba(255, 255, 255, 0.35);
+}
 html[data-theme="dark"] ::-webkit-scrollbar-track { background: #141414; }
 html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); }
