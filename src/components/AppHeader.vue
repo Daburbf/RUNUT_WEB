@@ -98,7 +98,7 @@ function logout() {
         <button
           type="button"
           class="swiss-snap flex h-9 w-9 items-center justify-center border-2 border-black/25 bg-white text-xs text-black/80 hover:border-black hover:bg-black hover:text-white"
-          :title="isDark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap (slate)'"
+          :title="isDark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap'"
           :aria-label="isDark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap'"
           @click="toggleTheme"
         >
@@ -116,7 +116,7 @@ function logout() {
           <router-link
             to="/akun"
             class="swiss-snap group inline-flex items-center gap-1.5 border-2 border-transparent px-2.5 py-1.5 text-xs font-bold uppercase tracking-wide text-black/80 hover:-translate-y-0.5 hover:border-black hover:bg-[#F2F2F2] hover:text-black hover:shadow-[2px_2px_0_#000] active:translate-y-0 active:shadow-none"
-            exact-active-class="!border-black !bg-[#F2F2F2] !text-[#FF3000]"
+            exact-active-class="account-nav-active !border-black bg-[#F2F2F2] !text-[#FF3000]"
             title="Buka halaman akun"
           >
             <i class="fa-regular fa-user text-[11px] text-black/60 transition-transform duration-200 group-hover:scale-110 group-hover:text-[#FF3000]"></i>
@@ -124,7 +124,7 @@ function logout() {
           </router-link>
           <button
             type="button"
-            class="swiss-snap group inline-flex cursor-pointer items-center gap-1.5 border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1.5 text-xs font-bold uppercase tracking-widest text-white hover:-translate-y-0.5 hover:border-black hover:bg-black hover:shadow-[2px_2px_0_#FF3000] active:translate-y-0 active:shadow-none"
+            class="swiss-snap group inline-flex cursor-pointer items-center gap-1.5 border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1.5 text-xs font-bold uppercase tracking-widest text-white hover:-translate-y-0.5 hover:border-[#FF3000] hover:bg-[#FF3000] hover:shadow-[2px_2px_0_rgba(255,48,0,0.45)] active:translate-y-0 active:shadow-none"
             title="Keluar dari akun"
             @click="logout"
           >
