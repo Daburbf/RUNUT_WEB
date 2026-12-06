@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { auth } from '../store/auth'
 import { job, clearJob } from '../store/analysis'
@@ -7,6 +7,28 @@ import { job, clearJob } from '../store/analysis'
 const open = ref(false)
 const route = useRoute()
 const router = useRouter()
+const isDark = ref(false)
+
+function applyTheme(mode) {
+  isDark.value = mode === 'dark'
+  document.documentElement.setAttribute('data-theme', mode)
+  try { localStorage.setItem('runut_theme', mode) } catch { /* abaikan */ }
+}
+
+function toggleTheme() {
+  applyTheme(isDark.value ? 'light' : 'dark')
+}
+
+onMounted(() => {
+  try {
+    const saved = localStorage.getItem('runut_theme')
+    if (saved === 'light' || saved === 'dark') {
+      applyTheme(saved)
+      return
+    }
+  } catch { /* abaikan */ }
+  isDark.value = window.matchMedia?.('(prefers-color-scheme: dark)').matches || false
+})
 
 watch(() => route.fullPath, () => { open.value = false })
 
@@ -73,6 +95,15 @@ function logout() {
       </ul>
 
       <div class="hidden items-center gap-3 md:flex">
+        <button
+          type="button"
+          class="swiss-snap flex h-9 w-9 items-center justify-center border-2 border-black/25 bg-white text-xs text-black/80 hover:border-black hover:bg-black hover:text-white"
+          :title="isDark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap (slate)'"
+          :aria-label="isDark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap'"
+          @click="toggleTheme"
+        >
+          <i :class="['fa-solid', isDark ? 'fa-sun text-amber-400' : 'fa-moon']"></i>
+        </button>
         <template v-if="auth.user">
           <router-link
             to="/token"
@@ -111,8 +142,16 @@ function logout() {
         </template>
       </div>
 
-      <!-- Mobile: Saldo + Tombol Hamburger -->
+      <!-- Mobile: Tema + Saldo + Tombol Hamburger -->
       <div class="flex items-center gap-2 md:hidden">
+        <button
+          type="button"
+          class="swiss-snap flex h-10 w-10 items-center justify-center border-2 border-black/25 bg-white text-xs"
+          :aria-label="isDark ? 'Ganti ke mode terang' : 'Ganti ke mode gelap'"
+          @click="toggleTheme"
+        >
+          <i :class="['fa-solid', isDark ? 'fa-sun text-amber-400' : 'fa-moon']"></i>
+        </button>
         <router-link
           v-if="auth.user"
           to="/token"

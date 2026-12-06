@@ -87,11 +87,11 @@ function loadStoredDraft() {
       return {
         title: typeof raw.title === 'string' ? raw.title : '',
         text: typeof raw.text === 'string' ? raw.text : '',
-        aiConsent: raw.aiConsent !== false,
+        aiConsent: raw.aiConsent === true,
       }
     }
   } catch { /* abaikan */ }
-  return { title: '', text: '', aiConsent: true }
+  return { title: '', text: '', aiConsent: false }
 }
 
 function saveStoredDraft(draft) {
@@ -139,7 +139,7 @@ export async function estimateJob({ text, file }) {
   return api('/api/analysis/estimate', { method: 'POST', body: { text: text || '' } })
 }
 
-export async function startJob({ text, title, file, aiConsent = true, idempotencyKey = '' }) {
+export async function startJob({ text, title, file, aiConsent = false, idempotencyKey = '' }) {
   if (job.status === 'running') return null
   job.status = 'running'
   job.error = ''

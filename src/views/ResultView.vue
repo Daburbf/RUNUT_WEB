@@ -215,6 +215,7 @@ const statusOf = (i) => i.decision || 'active'
 const decided = computed(() => issues.value.filter((i) => statusOf(i) !== 'active'))
 const appliedIssues = computed(() => issues.value.filter((i) => statusOf(i) === 'applied'))
 const activeSafeIssues = computed(() => issues.value.filter((i) => statusOf(i) === 'active' && !i.needs_manual_review))
+const manualReviewCount = computed(() => issues.value.filter((i) => statusOf(i) === 'active' && i.needs_manual_review).length)
 const visible = computed(() => issues.value.filter((i) => !filter.value || canon(i.category || i.type) === filter.value))
 const revised = computed(() => doc.value?.revised_text || draft.value?.revised_text || doc.value?.original_text || '')
 const hasFix = computed(() => Boolean(revised.value) && revised.value !== (doc.value?.original_text || ''))
@@ -670,7 +671,7 @@ async function copyRevised() {
           <!-- Dropdown Unduh (1 Token) -->
           <details ref="dlEl" class="relative">
             <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 border-2 border-black bg-black px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#FF3000] hover:bg-[#FF3000]">
-              <i class="fa-solid fa-download text-[10px]"></i>Unduh<i class="fa-solid fa-chevron-down text-[9px]"></i>
+              <i class="fa-solid fa-download text-[10px]"></i>Unduh (-1 Token)<i class="fa-solid fa-chevron-down text-[9px]"></i>
             </summary>
             <div class="absolute right-0 z-40 mt-1 w-52 border-2 border-black bg-white">
               <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
@@ -764,6 +765,20 @@ async function copyRevised() {
           <span>
             <span class="text-black/55">Diterapkan:</span>
             <strong class="ml-1 font-black tabular-nums text-[#FF3000]">{{ appliedIssues.length }}</strong>
+          </span>
+          <span
+            v-if="manualReviewCount > 0"
+            class="inline-flex items-center gap-1 border border-amber-600/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700"
+            title="Saran bertanda Cek Manual perlu ditinjau agar tidak mengubah makna asli"
+          >
+            <i class="fa-solid fa-triangle-exclamation"></i>{{ manualReviewCount }} Cek Manual
+          </span>
+          <span
+            v-if="preservation?.has_original_file"
+            class="inline-flex items-center gap-1 border border-emerald-700/40 bg-emerald-600/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700"
+            title="Berkas asli tersedia untuk menjaga tata letak saat ekspor dokumen revisi"
+          >
+            <i class="fa-solid fa-shield-halved"></i>Format {{ (preservation.format || 'Asli').toUpperCase() }} Terjaga
           </span>
         </div>
 

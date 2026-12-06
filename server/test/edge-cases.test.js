@@ -147,9 +147,9 @@ test('validateAiIssues flags removed proper names after first word', () => {
 
 test('validateAiIssues limits long explanations and suggestions', () => {
   const text = 'Teks valid.';
-  const result = validateAiIssues({ issues: [issue(text, 'Teks', { explanation: 'x'.repeat(1200), suggestion: 'y'.repeat(2200) })] }, text);
+  const result = validateAiIssues({ issues: [issue(text, 'Teks', { explanation: 'x'.repeat(1200), suggestion: 'y'.repeat(4500) })] }, text);
   assert.equal(result.valid[0].explanation.length, 1000);
-  assert.equal(result.valid[0].suggestion.length, 2000);
+  assert.equal(result.valid[0].suggestion.length, 4000);
 });
 
 test('rankIssues handles empty issue list', () => {

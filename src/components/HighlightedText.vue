@@ -57,11 +57,9 @@ const deterministicMarks = computed(() => {
     }
   }
 
-  // 2. Temuan Similarity Report (Crimson / Forest / Ochre)
+  // 2. Temuan Similarity Report (Crimson / Forest / Ochre) — sorot penuh per kalimat / paragraf seperti Turnitin
   const simFindings = st.similarity_report?.findings || []
-  for (const f of simFindings.slice(0, 20)) {
-    const passage = String(f.matching_phrase || f.original_passage || '').trim()
-    if (passage.length < 4) continue
+  for (const f of simFindings.slice(0, 100)) {
     let color = 'var(--hl-sim-color)'
     let bg = 'var(--hl-sim-bg)'
     let badge = 'Kemiripan Umum'
@@ -74,11 +72,34 @@ const deterministicMarks = computed(() => {
       bg = 'var(--hl-safe-bg)'
       badge = 'Kutipan Bersitasi Benar'
     }
+
+    const priority = (f.category === 'unattributed_overlap' || f.category === 'close_paraphrase') ? 2 : 3
+    if (
+      Number.isInteger(f.start_pos)
+      && Number.isInteger(f.end_pos)
+      && f.start_pos >= 0
+      && f.end_pos > f.start_pos
+      && f.end_pos <= bodyEnd
+    ) {
+      out.push({
+        s: f.start_pos,
+        e: f.end_pos,
+        priority,
+        color,
+        bg,
+        badge,
+        title: `${badge}: ${f.explanation || f.original_passage || ''}`,
+      })
+      continue
+    }
+
+    const passage = String(f.original_passage || f.matching_phrase || '').trim()
+    if (passage.length < 4) continue
     for (const [s, e] of findAllOccurrences(text, passage, bodyEnd, 6)) {
       out.push({
         s,
         e,
-        priority: f.category === 'unattributed_overlap' ? 2 : 3,
+        priority,
         color,
         bg,
         badge,

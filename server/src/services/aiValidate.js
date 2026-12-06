@@ -91,7 +91,7 @@ export function validateAiIssues(parsed, originalText, { maxIssues = 30 } = {}) 
       end_pos: end,
       snippet: text,
       explanation: explanation.trim().slice(0, 1000),
-      suggestion: suggestion.trim().slice(0, 2000),
+      suggestion: suggestion.trim().slice(0, 4000),
       needs_manual_review: needsManual,
       review_reasons: needsManual ? reasons : [],
       section: typeof raw.section === 'string' ? raw.section.trim().slice(0, 160) : null,

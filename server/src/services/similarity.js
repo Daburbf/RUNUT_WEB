@@ -126,14 +126,18 @@ function splitSentencesWithOffsets(text) {
 function splitParagraphsWithOffsets(text) {
   const out = [];
   let pos = 0;
+  let paragraphIndex = 0;
   for (const part of String(text || '').split(/\n\s*\n/)) {
     const at = text.indexOf(part, pos);
+    const lead = part.length - part.trimStart().length;
     const trimmed = part.trim();
     if (trimmed.length >= 30) {
+      paragraphIndex += 1;
       out.push({
+        paragraph_index: paragraphIndex,
         text: trimmed,
-        start: at,
-        end: at + part.length,
+        start: at + lead,
+        end: at + lead + trimmed.length,
         normalized: normalizeText(trimmed),
         words: tokenize(trimmed),
       });
@@ -141,6 +145,24 @@ function splitParagraphsWithOffsets(text) {
     pos = at + part.length;
   }
   return out;
+}
+
+function buildParagraphQueries(text, maxQueries = 4) {
+  const paras = splitParagraphsWithOffsets(text);
+  const candidates = [];
+  if (paras.length > 0) {
+    // Sample evenly across the document so beginning, middle, and ending paragraphs are all checked
+    const step = paras.length <= maxQueries ? 1 : Math.max(1, Math.floor(paras.length / maxQueries));
+    for (let i = 0; i < paras.length && candidates.length < maxQueries; i += step) {
+      const words = paras[i].words.filter((w) => w.length > 4).slice(0, 8);
+      if (words.length >= 3) candidates.push(words.join(' '));
+    }
+  }
+  if (candidates.length === 0) {
+    const words = tokenize(text).filter((w) => w.length > 4).slice(0, 8);
+    if (words.length >= 3) candidates.push(words.join(' '));
+  }
+  return Array.from(new Set(candidates)).slice(0, maxQueries);
 }
 
 function reconstructInvertedAbstract(inv) {
@@ -257,10 +279,9 @@ export async function discoverMultiSources(text, {
     }
   }
 
-  // 3. Independent public source discovery via OpenAlex & Semantic Scholar (NOT restricted to user bibliography)
-  const words = tokenize(text).filter((w) => w.length > 4).slice(0, 8);
-  if (words.length >= 3) {
-    const query = words.join(' ');
+  // 3. Independent public source discovery via OpenAlex & Semantic Scholar across multiple paragraphs (NOT restricted to user bibliography)
+  const queries = buildParagraphQueries(text, 4);
+  for (const query of queries) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
@@ -374,6 +395,11 @@ export function analyzeSimilarity(text, {
     findings.push(item);
   };
 
+  const paragraphOfOffset = (offset) => {
+    const found = paragraphs.find((p) => offset >= p.start && offset < p.end);
+    return found ? found.paragraph_index : null;
+  };
+
   // 1. Internal repeated sentences
   const sentenceMap = new Map();
   for (const s of sentences) {
@@ -381,6 +407,9 @@ export function analyzeSimilarity(text, {
     const prev = sentenceMap.get(s.normalized);
     if (prev) {
       pushFinding({
+        start_pos: s.start,
+        end_pos: s.end,
+        paragraph_index: paragraphOfOffset(s.start),
         original_passage: s.text,
         matching_passage: prev.text,
         source_title: 'Internal document repetition',
@@ -400,29 +429,88 @@ export function analyzeSimilarity(text, {
     }
   }
 
-  // 2. Internal repeated paragraphs
+  // 2. Internal repeated & near-duplicate paragraphs (Turnitin-style full-paragraph scan)
   const paraMap = new Map();
+  const exactDupParaIndices = new Set();
   for (const p of paragraphs) {
     if (p.words.length < 12) continue;
     const prev = paraMap.get(p.normalized);
     if (prev) {
+      exactDupParaIndices.add(p.paragraph_index);
       pushFinding({
-        original_passage: p.text.slice(0, 300),
-        matching_passage: prev.text.slice(0, 300),
-        source_title: 'Internal document repetition',
-        source_info: 'Internal document repetition',
+        start_pos: p.start,
+        end_pos: p.end,
+        paragraph_index: p.paragraph_index,
+        original_passage: p.text,
+        matching_passage: prev.text,
+        source_title: `Internal document repetition (Paragraf ${prev.paragraph_index})`,
+        source_info: `Internal document repetition (Paragraf ${prev.paragraph_index})`,
         source_url: null,
         source_doi: null,
-        matching_phrase: p.text.slice(0, 140),
+        matching_phrase: p.text,
         similarity_method: 'repeated_paragraph',
         category: 'repeated_phrase',
         citation_status: 'internal_repetition',
-        explanation: 'Paragraf ini terduplikasi dengan isi yang sama di bagian lain dokumen.',
-        suggested_correction: 'Hapus duplikasi atau bedakan fokus pembahasannya.',
-        recommended_correction: 'Hapus duplikasi atau bedakan fokus pembahasannya.',
+        similarity_ratio: 1,
+        explanation: `Paragraf ${p.paragraph_index} terduplikasi secara identik dengan Paragraf ${prev.paragraph_index}.`,
+        suggested_correction: 'Hapus duplikasi atau tulis ulang seluruh paragraf ini dengan fokus pembahasan yang berbeda.',
+        recommended_correction: 'Hapus duplikasi atau tulis ulang seluruh paragraf ini dengan fokus pembahasan yang berbeda.',
       });
     } else {
       paraMap.set(p.normalized, p);
+    }
+  }
+
+  // 2b. Near-duplicate / high-overlap internal paragraphs
+  const paraGrams = paragraphs.map((p) => ({
+    p,
+    grams3: new Set(buildNgrams(p.words, 3)),
+    grams4: new Set(buildNgrams(p.words, 4)),
+  }));
+  for (let i = 1; i < paraGrams.length; i++) {
+    const curr = paraGrams[i];
+    if (curr.p.words.length < 15 || exactDupParaIndices.has(curr.p.paragraph_index)) continue;
+    let bestPrev = null;
+    let bestScore = 0;
+    let bestDim = 'lexical';
+    for (let j = 0; j < i; j++) {
+      const prev = paraGrams[j];
+      if (prev.p.words.length < 15) continue;
+      const ov4 = containment(curr.grams4, prev.grams4);
+      const ov3 = containment(curr.grams3, prev.grams3);
+      const cos = cosineOverlap(curr.p.words, prev.p.words);
+      const isLex = ov4 >= 0.3 || ov3 >= 0.42;
+      const isSem = !isLex && cos >= 0.72;
+      if (isLex || isSem) {
+        const sc = isLex ? Math.max(ov4, ov3) : cos;
+        if (sc > bestScore) {
+          bestScore = sc;
+          bestPrev = prev.p;
+          bestDim = isLex ? 'lexical' : 'semantic';
+        }
+      }
+    }
+    if (bestPrev) {
+      pushFinding({
+        start_pos: curr.p.start,
+        end_pos: curr.p.end,
+        paragraph_index: curr.p.paragraph_index,
+        original_passage: curr.p.text,
+        matching_passage: bestPrev.text,
+        source_title: `Internal paragraph overlap (Paragraf ${bestPrev.paragraph_index})`,
+        source_info: `Internal paragraph overlap (Paragraf ${bestPrev.paragraph_index})`,
+        source_url: null,
+        source_doi: null,
+        matching_phrase: curr.p.text,
+        similarity_method: 'paragraph_overlap',
+        similarity_dimension: bestDim,
+        category: bestDim === 'lexical' ? 'close_paraphrase' : 'semantic_similarity',
+        citation_status: 'internal_repetition',
+        similarity_ratio: Math.round(bestScore * 100) / 100,
+        explanation: `Paragraf ${curr.p.paragraph_index} memiliki kemiripan tinggi (${Math.round(bestScore * 100)}%) dengan Paragraf ${bestPrev.paragraph_index}.`,
+        suggested_correction: 'Gabungkan gagasan yang sama atau susun ulang seluruh paragraf ini agar membawa informasi baru yang tidak mengulang paragraf sebelumnya.',
+        recommended_correction: 'Gabungkan gagasan yang sama atau susun ulang seluruh paragraf ini agar membawa informasi baru yang tidak mengulang paragraf sebelumnya.',
+      });
     }
   }
 
@@ -487,7 +575,9 @@ export function analyzeSimilarity(text, {
   let matchedSentenceCount = 0;
 
   if (normalizedRefs.length > 0) {
-    for (const s of sentences) {
+    const sentenceHits = [];
+    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+      const s = sentences[sIdx];
       if (s.words.length < 5) continue;
       if (COMMON_ACADEMIC_EXPRESSIONS.has(s.normalized)) continue;
 
@@ -502,6 +592,7 @@ export function analyzeSimilarity(text, {
           bestMatch = {
             ref,
             method: 'normalized_text_comparison',
+            isSemanticOnly: false,
             score: 1,
             matchingPassage: s.text,
           };
@@ -570,32 +661,148 @@ export function analyzeSimilarity(text, {
             : 'Parafrase bersitasi memadai; pertahankan sitasi.';
         }
 
+        sentenceHits.push({
+          sIdx,
+          s,
+          paragraph_index: paragraphOfOffset(s.start),
+          quoted,
+          cited,
+          bestMatch,
+          category,
+          citationStatus,
+          suggestion,
+        });
+      }
+    }
+
+    // Merge consecutive matched sentences within the same paragraph from the same source into Turnitin-style multi-sentence / paragraph blocks
+    const coveredParagraphs = new Set();
+    let idx = 0;
+    while (idx < sentenceHits.length) {
+      const group = [sentenceHits[idx]];
+      while (idx + 1 < sentenceHits.length) {
+        const prev = group[group.length - 1];
+        const next = sentenceHits[idx + 1];
+        const sameParagraph = prev.paragraph_index && prev.paragraph_index === next.paragraph_index;
+        const consecutive = next.sIdx === prev.sIdx + 1;
+        const sameSource = prev.bestMatch.ref.label === next.bestMatch.ref.label;
+        const sameCategory = prev.category === next.category;
+        if (sameParagraph && consecutive && sameSource && sameCategory) {
+          group.push(next);
+          idx += 1;
+        } else {
+          break;
+        }
+      }
+      idx += 1;
+
+      const first = group[0];
+      const last = group[group.length - 1];
+      const isMergedBlock = group.length > 1;
+      const passageStart = first.s.start;
+      const passageEnd = last.s.end;
+      const fullPassage = bodyText.slice(passageStart, passageEnd);
+      const avgScore = group.reduce((sum, g) => sum + g.bestMatch.score, 0) / group.length;
+      const isSemanticOnly = group.every((g) => g.bestMatch.isSemanticOnly);
+      const method = isMergedBlock ? 'paragraph_block_similarity' : first.bestMatch.method;
+      const findingClass = classifyFindingLabel({
+        category: first.category,
+        similarityMethod: method,
+        score: avgScore,
+        quoted: first.quoted,
+      });
+      if (first.paragraph_index) coveredParagraphs.add(`${first.paragraph_index}:${first.bestMatch.ref.label}`);
+
+      pushFinding({
+        start_pos: passageStart,
+        end_pos: passageEnd,
+        paragraph_index: first.paragraph_index,
+        matched_sentence_count: group.length,
+        original_passage: fullPassage,
+        matching_passage: group.map((g) => g.bestMatch.matchingPassage).join(' ').slice(0, 600),
+        source_title: first.bestMatch.ref.label,
+        source_author: first.bestMatch.ref.author,
+        source_year: first.bestMatch.ref.year,
+        source_info: first.bestMatch.ref.label,
+        source_url: first.bestMatch.ref.url,
+        source_doi: first.bestMatch.ref.doi,
+        source_type: first.bestMatch.ref.source_type,
+        source_accessibility_status: first.bestMatch.ref.accessibility_status,
+        matching_phrase: isMergedBlock ? fullPassage : (first.bestMatch.longestCommonPhrase || first.s.text.slice(0, 140)),
+        similarity_method: method,
+        similarity_dimension: isSemanticOnly ? 'semantic' : 'lexical',
+        classification: findingClass,
+        category: first.category,
+        citation_status: first.citationStatus,
+        similarity_ratio: Math.round(avgScore * 100) / 100,
+        explanation: isMergedBlock
+          ? `Terdeteksi ${findingClass} pada ${group.length} kalimat berurutan di Paragraf ${first.paragraph_index} (rasio rata-rata ${Math.round(avgScore * 100)}%) terhadap "${first.bestMatch.ref.label}" (${first.bestMatch.ref.accessibility_status}).`
+          : `Terdeteksi ${findingClass} (${first.bestMatch.method}, rasio ${Math.round(first.bestMatch.score * 100)}%) terhadap "${first.bestMatch.ref.label}" (${first.bestMatch.ref.accessibility_status}).`,
+        suggested_correction: first.suggestion,
+        recommended_correction: first.suggestion,
+      });
+    }
+
+    // Paragraph-level check against external/reference sources for whole-paragraph patchwriting not already caught above
+    for (const p of paragraphs) {
+      if (p.words.length < 18) continue;
+      const p3Grams = new Set(buildNgrams(p.words, 3));
+      const quoted = isInsideQuotes(bodyText, p.start, p.end);
+      const cited = hasNearbyCitation(bodyText, p.start, p.end);
+
+      let bestParaMatch = null;
+      for (const ref of normalizedRefs) {
+        if (coveredParagraphs.has(`${p.paragraph_index}:${ref.label}`)) continue;
+        const ov3 = containment(p3Grams, ref.grams3);
+        const cos = cosineOverlap(p.words, ref.words);
+        const isLex = ov3 >= 0.35;
+        const isSem = !isLex && cos >= 0.62;
+        if (isLex || isSem) {
+          const score = isLex ? ov3 : cos;
+          if (!bestParaMatch || score > bestParaMatch.score) {
+            bestParaMatch = { ref, score, isSemanticOnly: isSem };
+          }
+        }
+      }
+
+      if (bestParaMatch) {
+        const category = quoted
+          ? 'direct_quotation'
+          : (bestParaMatch.isSemanticOnly ? 'semantic_similarity' : (cited ? 'close_paraphrase' : 'unattributed_overlap'));
+        const citationStatus = quoted
+          ? (cited ? 'properly_cited' : 'quote_missing_citation')
+          : (cited ? 'properly_cited' : (bestParaMatch.isSemanticOnly ? 'review_attribution' : 'missing_citation'));
         const findingClass = classifyFindingLabel({
           category,
-          similarityMethod: bestMatch.method,
-          score: bestMatch.score,
+          similarityMethod: bestParaMatch.isSemanticOnly ? 'semantic_similarity' : 'paragraph_similarity',
+          score: bestParaMatch.score,
           quoted,
         });
-
+        const suggestion = bestParaMatch.isSemanticOnly
+          ? 'Seluruh paragraf ini membahas gagasan yang sangat dekat dengan sumber; pastikan sitasi dicantumkan dan tambahkan analisis asli Anda.'
+          : 'Susun ulang seluruh paragraf ini dengan struktur kalimat sendiri (parafrase menyeluruh) tanpa mengubah fakta/istilah teknis, serta cantumkan sitasi sumber asli.';
         pushFinding({
-          original_passage: s.text,
-          matching_passage: bestMatch.matchingPassage,
-          source_title: bestMatch.ref.label,
-          source_author: bestMatch.ref.author,
-          source_year: bestMatch.ref.year,
-          source_info: bestMatch.ref.label,
-          source_url: bestMatch.ref.url,
-          source_doi: bestMatch.ref.doi,
-          source_type: bestMatch.ref.source_type,
-          source_accessibility_status: bestMatch.ref.accessibility_status,
-          matching_phrase: bestMatch.longestCommonPhrase || s.text.slice(0, 140),
-          similarity_method: bestMatch.method,
-          similarity_dimension: bestMatch.isSemanticOnly ? 'semantic' : 'lexical',
+          start_pos: p.start,
+          end_pos: p.end,
+          paragraph_index: p.paragraph_index,
+          original_passage: p.text,
+          matching_passage: bestParaMatch.ref.text.slice(0, 500),
+          source_title: bestParaMatch.ref.label,
+          source_author: bestParaMatch.ref.author,
+          source_year: bestParaMatch.ref.year,
+          source_info: bestParaMatch.ref.label,
+          source_url: bestParaMatch.ref.url,
+          source_doi: bestParaMatch.ref.doi,
+          source_type: bestParaMatch.ref.source_type,
+          source_accessibility_status: bestParaMatch.ref.accessibility_status,
+          matching_phrase: p.text,
+          similarity_method: bestParaMatch.isSemanticOnly ? 'semantic_similarity' : 'paragraph_similarity',
+          similarity_dimension: bestParaMatch.isSemanticOnly ? 'semantic' : 'lexical',
           classification: findingClass,
           category,
           citation_status: citationStatus,
-          similarity_ratio: Math.round(bestMatch.score * 100) / 100,
-          explanation: `Terdeteksi ${findingClass} (${bestMatch.method}, rasio ${Math.round(bestMatch.score * 100)}%) terhadap "${bestMatch.ref.label}" (${bestMatch.ref.accessibility_status}).`,
+          similarity_ratio: Math.round(bestParaMatch.score * 100) / 100,
+          explanation: `Terdeteksi ${findingClass} pada tingkat paragraf penuh (Paragraf ${p.paragraph_index}, rasio ${Math.round(bestParaMatch.score * 100)}%) terhadap "${bestParaMatch.ref.label}" (${bestParaMatch.ref.accessibility_status}).`,
           suggested_correction: suggestion,
           recommended_correction: suggestion,
         });
@@ -622,6 +829,9 @@ export function analyzeSimilarity(text, {
 
   const lexicalFindings = findings.filter((f) => f.similarity_dimension !== 'semantic');
   const semanticFindings = findings.filter((f) => f.similarity_dimension === 'semantic');
+  const flaggedParagraphSet = new Set(
+    findings.map((f) => f.paragraph_index).filter((idx) => Number.isInteger(idx) && idx > 0),
+  );
 
   return {
     corpus_compared: corpusCompared,
@@ -629,6 +839,8 @@ export function analyzeSimilarity(text, {
     external_source_count: externalCount,
     total_sources_compared: normalizedRefs.length,
     corpus_similarity_percent: corpusSimilarityPercent,
+    paragraphs_checked: paragraphs.length,
+    flagged_paragraphs: flaggedParagraphSet.size,
     corpus_coverage: {
       sources_checked: normalizedRefs.length,
       full_text_accessible_sources: fullTextAccessibleCount,
@@ -643,6 +855,9 @@ export function analyzeSimilarity(text, {
         'longest_common_phrase',
         'repeated_sentence',
         'repeated_paragraph',
+        'paragraph_overlap',
+        'paragraph_block_similarity',
+        'paragraph_similarity',
         'semantic_similarity',
       ],
       checked_at: new Date().toISOString(),

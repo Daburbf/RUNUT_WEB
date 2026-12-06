@@ -134,7 +134,7 @@ export const decideIssues = asyncHandler(async (req, res) => {
       targets.push({
         id: issue.id,
         decision: d.decision,
-        suggestion: typeof d.suggestion === 'string' && d.suggestion.trim() ? d.suggestion.trim().slice(0, 2000) : issue.suggestion,
+        suggestion: typeof d.suggestion === 'string' && d.suggestion.trim() ? d.suggestion.trim().slice(0, 4000) : issue.suggestion,
       });
     }
   } else {

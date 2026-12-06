@@ -39,7 +39,7 @@ const title = computed({
   set: (v) => { job.draft.title = v },
 })
 const aiConsent = computed({
-  get: () => job.draft.aiConsent !== false,
+  get: () => job.draft.aiConsent === true,
   set: (v) => { job.draft.aiConsent = Boolean(v) },
 })
 
@@ -195,6 +195,7 @@ watch(() => text.value, (val) => {
           <span><strong class="text-[#FF3000]">■</strong> Maks {{ AI_MAX_CHARS.toLocaleString('id-ID') }} karakter</span>
           <span><strong class="text-[#FF3000]">■</strong> Berkas .TXT, .DOC, .DOCX, .PDF (Maks 5 MB)</span>
           <span><strong class="text-[#FF3000]">■</strong> Saldo dipotong hanya saat analisis dimulai</span>
+          <span><strong class="text-[#FF3000]">■</strong> Unduh dokumen revisi: 1 token (dipotong saat tersimpan)</span>
         </div>
         <button type="button" class="font-mono text-[10px] font-bold uppercase tracking-widest underline" @click="showRules = false">
           Tutup
@@ -274,9 +275,25 @@ watch(() => text.value, (val) => {
         </div>
       </div>
 
-      <!-- Bar Tindakan Bawah: Tombol Mulai Analisis -->
-      <div class="flex flex-col gap-4 border-t border-black/15 p-4 sm:flex-row sm:items-center sm:justify-end sm:px-6">
-        <div class="flex flex-wrap items-center gap-2.5">
+      <!-- Bar Tindakan Bawah: Persetujuan AI (F-01), Info Unduh (F-02), & Tombol Mulai Analisis -->
+      <div class="flex flex-col gap-4 border-t border-black/15 p-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div class="max-w-xl space-y-1.5">
+          <label class="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-black/80">
+            <input
+              v-model="aiConsent"
+              type="checkbox"
+              class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#FF3000]"
+            />
+            <span>
+              Saya menyetujui pengiriman teks ke layanan AI untuk analisis pola tulisan. Riwayat dokumen disimpan sementara hingga <strong>30 hari</strong> dan dapat dihapus kapan saja melalui menu <strong>Riwayat</strong>.
+            </span>
+          </label>
+          <p class="pl-6 font-mono text-[10px] uppercase tracking-wider text-black/55">
+            Info biaya: Ekspor/unduh dokumen revisi (.PDF/.DOCX/.TXT) memerlukan <strong>+1 token</strong> (hanya dipotong saat berkas tersimpan).
+          </p>
+        </div>
+
+        <div class="flex shrink-0 flex-wrap items-center gap-2.5">
           <span v-if="isTooShort" class="font-mono text-[11px] font-bold uppercase tracking-wider text-[#FF3000]">
             Minimal {{ MIN_ANALYSIS_WORDS }} kata
           </span>
@@ -288,7 +305,7 @@ watch(() => text.value, (val) => {
             <i class="fa-solid fa-coins"></i>Isi Token ({{ tokenCost }} Token Dibutuhkan)
           </BaseButton>
           <BaseButton
-            :disabled="running || extracting || isTooShort || isTooLarge || words < MIN_ANALYSIS_WORDS || isInsufficient"
+            :disabled="running || extracting || isTooShort || isTooLarge || words < MIN_ANALYSIS_WORDS || isInsufficient || !aiConsent"
             @click="run"
           >
             <i :class="['fa-solid', running ? 'fa-circle-notch fa-spin' : 'fa-wand-magic-sparkles']"></i>

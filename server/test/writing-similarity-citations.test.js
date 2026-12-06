@@ -4,7 +4,9 @@ import {
   detectDocumentLanguage,
   detectDocumentType,
   buildWritingSystemPrompt,
+  buildWritingUserPrompt,
 } from '../src/services/prompts/writingEngine.js';
+import { calibrateIssues } from '../src/services/aiProvider.js';
 import { detectSlopPatterns } from '../src/services/prompts/antiAiSlop.js';
 import { validateStructuredEdits } from '../src/services/aiValidate.js';
 import { analyzeSimilarity } from '../src/services/similarity.js';
@@ -144,4 +146,83 @@ test('Citation engine: detects IEEE style and verifies DOIs via mocked Crossref'
   assert.equal(report.missing_references.length, 0);
   assert.ok(['verified', 'partially_verified'].includes(report.doi_checks.find((d) => d.doi.includes('valid'))?.status));
   assert.equal(report.doi_checks.find((d) => d.doi.includes('invalid'))?.status, 'invalid_doi');
+});
+
+// ---- Turnitin-Style Per-Paragraph Audit & Calibration Tests ----
+
+test('calibrateIssues recovers full-sentence and full-paragraph issues even when LLM start index drifts far past 60 chars', () => {
+  const p1 = 'Paragraf pertama menjelaskan latar belakang penelitian sistem informasi akademik di perguruan tinggi secara ringkas dan jelas untuk pembaca umum.';
+  const p2 = 'Paragraf kedua membahas metodologi penelitian yang digunakan dalam studi kasus ini secara rinci dengan melibatkan seratus responden mahasiswa aktif.';
+  const p3 = 'Paragraf ketiga mengulang kembali pembahasan sistem informasi akademik yang sangat penting untuk meningkatkan kualitas layanan pendidikan tinggi.';
+  const text = `${p1}\n\n${p2}\n\n${p3}`;
+
+  const parsed = {
+    issues: [
+      {
+        type: 'repetition',
+        start: 10, // drifted by >250 chars from actual p3 offset!
+        end: 150,
+        text: p3,
+        explanation: 'Paragraf 3 mengulang gagasan utama dari Paragraf 1.',
+        suggestion: 'Hasil evaluasi menunjukkan peningkatan efisiensi layanan setelah penerapan sistem akademik.',
+      },
+      {
+        type: 'uniform_structure',
+        start: 5,
+        end: 50,
+        text: p2.replace(' ', '  '), // whitespace drift
+        explanation: 'Struktur paragraf terlalu kaku.',
+        suggestion: 'Studi kasus ini melibatkan seratus mahasiswa aktif untuk menguji metodologi yang diterapkan.',
+      },
+    ],
+  };
+
+  const calibrated = calibrateIssues(parsed, text);
+  assert.equal(calibrated.issues[0].start, text.indexOf(p3));
+  assert.equal(calibrated.issues[0].end, text.indexOf(p3) + p3.length);
+  assert.equal(text.slice(calibrated.issues[0].start, calibrated.issues[0].end), p3);
+
+  assert.equal(calibrated.issues[1].start, text.indexOf(p2));
+  assert.equal(calibrated.issues[1].end, text.indexOf(p2) + p2.length);
+  assert.equal(calibrated.issues[1].text, p2);
+});
+
+test('Writing prompts instruct thorough per-paragraph audit and sentence/paragraph-level coverage', () => {
+  const sample = 'Paragraf pertama tentang penelitian sistem evaluasi pembelajaran daring.\n\nParagraf kedua tentang metode survei dan pengumpulan data kuantitatif.\n\nParagraf ketiga tentang hasil analisis statistik dan simpulan utama.';
+  const sysId = buildWritingSystemPrompt({ language: 'id', documentType: 'academic_report' });
+  const usrId = buildWritingUserPrompt(sample, { language: 'id', maxIssues: 20 });
+
+  assert.match(sysId, /AUDIT MENDALAM PER PARAGRAF/i);
+  assert.match(sysId, /paragraf penuh/i);
+  assert.match(usrId, /3 paragraf terdeteksi/i);
+  assert.match(usrId, /SETIAP paragraf/i);
+});
+
+test('Similarity engine detects near-duplicate internal paragraphs and merges consecutive matched sentences into Turnitin-style paragraph blocks', () => {
+  const ref = {
+    title: 'Wijaya (2023)',
+    text: 'Penerapan kecerdasan buatan pada analisis dokumen akademik membantu dosen memeriksa konsistensi argumen secara cepat. Selain itu, pendekatan berbasis korpus terbuka mampu mengidentifikasi kemiripan teks pada tingkat kalimat maupun paragraf penuh secara transparan.',
+  };
+
+  const p1 = 'Penerapan kecerdasan buatan pada analisis dokumen akademik membantu dosen memeriksa konsistensi argumen secara cepat. Selain itu, pendekatan berbasis korpus terbuka mampu mengidentifikasi kemiripan teks pada tingkat kalimat maupun paragraf penuh secara transparan.';
+  const p2 = 'Penggunaan metode evaluasi berbasis rubrik sangat membantu mahasiswa memahami kekurangan struktur tulisan mereka sebelum dikumpulkan kepada dosen pembimbing di akhir semester.';
+  const p3 = 'Penggunaan metode evaluasi berbasis rubrik sangat membantu mahasiswa memahami kekurangan struktur tulisan mereka sebelum dikumpulkan kepada dosen penguji di akhir tahun ajaran.';
+  const docText = `${p1}\n\n${p2}\n\n${p3}`;
+
+  const report = analyzeSimilarity(docText, { referenceTexts: [ref] });
+  assert.equal(report.paragraphs_checked, 3);
+  assert.ok(report.flagged_paragraphs >= 2);
+
+  // Consecutive matched sentences in Paragraph 1 merged into a single multi-sentence block with exact offsets
+  const blockFinding = report.findings.find((f) => f.similarity_method === 'paragraph_block_similarity');
+  assert.ok(blockFinding, 'Expected merged paragraph_block_similarity finding');
+  assert.equal(blockFinding.matched_sentence_count, 2);
+  assert.equal(blockFinding.paragraph_index, 1);
+  assert.equal(docText.slice(blockFinding.start_pos, blockFinding.end_pos), p1);
+
+  // Near-duplicate Paragraph 3 caught as paragraph_overlap with exact offsets
+  const nearDup = report.findings.find((f) => f.similarity_method === 'paragraph_overlap');
+  assert.ok(nearDup, 'Expected near-duplicate paragraph_overlap finding');
+  assert.equal(nearDup.paragraph_index, 3);
+  assert.equal(docText.slice(nearDup.start_pos, nearDup.end_pos), p3);
 });

@@ -680,32 +680,84 @@ function shouldFallback(err) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function calibrateIssues(parsed, text) {
+function buildWhitespaceTolerantRegex(snippet) {
+  const parts = String(snippet || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return null;
+  const escaped = parts.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return new RegExp(escaped.join('\\s+'), 'g');
+}
+
+export function calibrateIssues(parsed, text) {
   if (!parsed || !Array.isArray(parsed.issues) || typeof text !== 'string') return parsed;
+  const usedRanges = [];
+  const overlapsUsed = (s, e) => usedRanges.some(([us, ue]) => s < ue && us < e);
+
   for (const issue of parsed.issues) {
     if (!issue || typeof issue !== 'object' || typeof issue.text !== 'string' || !issue.text) continue;
     const t = issue.text;
-    const start = Number(issue.start);
-    if (Number.isInteger(start) && text.slice(start, start + t.length) === t) {
-      issue.end = start + t.length;
+    const rawStart = Number(issue.start);
+    const hintedStart = Number.isInteger(rawStart) && rawStart >= 0 ? rawStart : 0;
+
+    // 1. Exact match at hinted position
+    if (Number.isInteger(rawStart) && rawStart >= 0 && text.slice(rawStart, rawStart + t.length) === t) {
+      issue.start = rawStart;
+      issue.end = rawStart + t.length;
+      usedRanges.push([issue.start, issue.end]);
       continue;
     }
-    let best = -1;
-    let minDiff = Infinity;
+
+    // 2. Exact match anywhere in the chunk (prefer unused occurrence closest to hinted start).
+    // LLMs often drift >60 chars on paragraphs 2+, so never drop a verbatim match just because start drifted.
+    let bestUnused = -1;
+    let bestUnusedDiff = Infinity;
+    let bestAny = -1;
+    let bestAnyDiff = Infinity;
     let from = 0;
     while (from < text.length) {
       const idx = text.indexOf(t, from);
       if (idx === -1) break;
-      const diff = Math.abs(idx - (Number.isInteger(start) ? start : 0));
-      if (diff < minDiff) {
-        minDiff = diff;
-        best = idx;
+      const diff = Math.abs(idx - hintedStart);
+      if (!overlapsUsed(idx, idx + t.length) && diff < bestUnusedDiff) {
+        bestUnusedDiff = diff;
+        bestUnused = idx;
+      }
+      if (diff < bestAnyDiff) {
+        bestAnyDiff = diff;
+        bestAny = idx;
       }
       from = idx + 1;
     }
-    if (best !== -1 && minDiff <= 60) {
-      issue.start = best;
-      issue.end = best + t.length;
+
+    const chosen = bestUnused !== -1 ? bestUnused : bestAny;
+    if (chosen !== -1) {
+      issue.start = chosen;
+      issue.end = chosen + t.length;
+      usedRanges.push([issue.start, issue.end]);
+      continue;
+    }
+
+    // 3. Whitespace-tolerant match for multi-word / sentence / paragraph snippets where the model normalized newlines or spaces.
+    const wsRe = buildWhitespaceTolerantRegex(t);
+    if (wsRe) {
+      let bestMatch = null;
+      let bestDiff = Infinity;
+      let m;
+      while ((m = wsRe.exec(text)) !== null) {
+        const idx = m.index;
+        const len = m[0].length;
+        const diff = Math.abs(idx - hintedStart) + (overlapsUsed(idx, idx + len) ? 100000 : 0);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          bestMatch = { start: idx, end: idx + len, exact: m[0] };
+        }
+        if (m.index === wsRe.lastIndex) wsRe.lastIndex += 1;
+      }
+      if (bestMatch) {
+        issue.start = bestMatch.start;
+        issue.end = bestMatch.end;
+        issue.text = bestMatch.exact;
+        usedRanges.push([issue.start, issue.end]);
+      }
     }
   }
   return parsed;

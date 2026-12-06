@@ -31,8 +31,8 @@ import { processPdfWithOcr } from '../services/ocr.js';
 import { saveOriginalUpload, saveOriginalUploadPersistent } from '../services/fileStore.js';
 
 export { MIN_ANALYSIS_WORDS, AI_MAX_CHARS, MAX_UPLOAD_BYTES };
-export const AI_MAX_ISSUES = 12; // per bagian
-export const AI_MAX_TOTAL_ISSUES = 120;
+export const AI_MAX_ISSUES = 20; // per bagian
+export const AI_MAX_TOTAL_ISSUES = 200;
 export const AI_PARALLEL = 3;
 
 export const upload = multer({
@@ -198,11 +198,20 @@ function parseReferenceTexts(raw) {
   return [];
 }
 
-export function buildEvidenceBrief(stats) {
+export function buildEvidenceBrief(stats, similarityReport = null) {
   const parts = [];
-  for (const p of (stats.top_phrases || []).slice(0, 6)) parts.push(`frasa "${p.phrase}" muncul ${p.count}x`);
-  for (const o of (stats.repeated_openings || []).slice(0, 4)) parts.push(`pembuka "${o.opening}" muncul ${o.count}x`);
+  for (const p of (stats.top_phrases || []).slice(0, 8)) parts.push(`frasa "${p.phrase}" muncul ${p.count}x`);
+  for (const o of (stats.repeated_openings || []).slice(0, 5)) parts.push(`pembuka "${o.opening}" muncul ${o.count}x`);
   for (const w of (stats.top_words || []).filter((x) => !x.common && x.count > 2).slice(0, 8)) parts.push(`kata "${w.word}" muncul ${w.count}x`);
+  const simFindings = (similarityReport?.findings || [])
+    .filter((f) => f && f.category !== 'direct_quotation' && f.category !== 'properly_cited')
+    .slice(0, 8);
+  for (const f of simFindings) {
+    const sample = String(f.original_passage || f.matching_phrase || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+    if (sample) {
+      parts.push(`kemiripan/pengulangan [${f.similarity_method}] "${sample}" (${f.source_title || 'internal'})`);
+    }
+  }
   return parts.join('; ');
 }
 
@@ -401,7 +410,7 @@ export const createAnalysis = asyncHandler(async (req, res) => {
         bibliographyStart: citationReport.bibliography_start,
       });
 
-      const evidence = buildEvidenceBrief(stats);
+      const evidence = buildEvidenceBrief(stats, similarityReport);
       const chunks = splitForAi(text);
       const startedAt = Date.now();
 

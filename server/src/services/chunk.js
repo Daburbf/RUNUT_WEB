@@ -1,8 +1,8 @@
 // Memecah teks panjang menjadi bagian yang aman dikirim ke provider AI dan
 // mengembalikan offset tiap bagian pada teks asli, supaya posisi sorotan tetap
-// tepat setelah hasil digabung. Batas dihitung dari titik akhir kalimat/paragraf
-// agar tidak memotong kata.
-export const AI_CHUNK_CHARS = 6000;
+// tepat setelah hasil digabung. Batas dihitung dari batas paragraf/kalimat
+// agar setiap paragraf diperiksa mendalam tanpa memotong kata.
+export const AI_CHUNK_CHARS = 2800;
 
 export function splitForAi(text, maxChars = AI_CHUNK_CHARS) {
   const source = String(text ?? '');
@@ -14,13 +14,18 @@ export function splitForAi(text, maxChars = AI_CHUNK_CHARS) {
     if (end < source.length) {
       const window = source.slice(start, end);
       const paragraph = window.lastIndexOf('\n\n');
+      const lineBreak = window.lastIndexOf('\n');
       const sentence = Math.max(
         window.lastIndexOf('. '), window.lastIndexOf('? '), window.lastIndexOf('! '),
       );
-      const cut = Math.max(paragraph, sentence);
-      // Jangan memotong terlalu pendek: bagian lebih kecil dari 60% batas tidak
-      // sepadan dengan biaya satu permintaan AI.
-      if (cut > maxChars * 0.6) end = start + cut + 1;
+      // Prioritaskan batas paragraf agar setiap paragraf tetap utuh saat diaudit AI.
+      if (paragraph > maxChars * 0.45) {
+        end = start + paragraph + 2;
+      } else if (lineBreak > maxChars * 0.55) {
+        end = start + lineBreak + 1;
+      } else if (sentence > maxChars * 0.55) {
+        end = start + sentence + 1;
+      }
     }
     parts.push({ text: source.slice(start, end), offset: start });
     start = end;
