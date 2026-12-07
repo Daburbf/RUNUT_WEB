@@ -12,10 +12,20 @@ const URL_RE = /https?:\/\/[^\s)>\]]+/gi;
 const YEAR_RE = /\b(19\d{2}|20[0-2]\d)[a-z]?\b/;
 
 const PAREN_GROUP_RE = /\(([^()]{3,160})\)/g;
-const PAREN_CITE_ITEM_RE = /^\s*([A-ZÀ-Þ0-9][\p{L}\p{N}.'’\- ]{1,55}?)(?:\s+(?:(?:et\.?\s*al\.?|dkk\.?)|(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+))?(?:,?\s*((?:19|20)\d{2}[a-z]?)(?:,\s*(?:p\.|pp\.|hlm\.)\s*\d+(?:[-–]\d+)?)?)?\s*$/u;
+const PAREN_CITE_ITEM_RE = /^\s*([A-ZÀ-Þ0-9][\p{L}\p{N}.'’\- ]{1,55}?)(?:\s+(?:(?:et\.?\s*al\.?|dkk\.?)|(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+))?,\s*((?:19|20)\d{2}[a-z]?)(?:,\s*(?:p\.|pp\.|hlm\.)\s*\d+(?:[-–]\d+)?)?\s*$/u;
 const PAREN_ETAL_NO_YEAR_RE = /^\s*([A-ZÀ-Þ][\p{L}'’-]+(?:\s+[A-ZÀ-Þ][\p{L}'’-]+)?)\s*,?\s*(?:et\.?\s*al\.?|dkk\.?)\s*$/u;
 const APA_NARRATIVE_RE = /\b([A-ZÀ-Þ][\p{L}'’-]+(?:\s+(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+|\s*,?\s*(?:et\.?\s*al\.?|dkk\.?))?)\s+\(((?:19|20)\d{2}[a-z]?)\)/gu;
 const IEEE_CITE_RE = /\[(\d+(?:\s*[-–,]\s*\d+)*)\]/g;
+
+const NON_AUTHOR_CITE_WORDS = new Set([
+  'januari', 'februari', 'maret', 'april', 'mei', 'juni', 'juli', 'agustus', 'september', 'oktober', 'november', 'desember',
+  'january', 'february', 'march', 'may', 'june', 'july', 'august', 'october', 'december',
+  'tahun', 'semester', 'versi', 'version', 'edisi', 'edition', 'bab', 'chapter', 'section', 'bagian',
+  'tabel', 'table', 'gambar', 'figure', 'lampiran', 'appendix', 'halaman', 'page', 'hal', 'hlm',
+  'pasal', 'ayat', 'nomor', 'no', 'vol', 'volume', 'diakses', 'accessed', 'updated', 'rilis', 'release',
+  'jakarta', 'bandung', 'surabaya', 'yogyakarta', 'semarang', 'medan', 'makassar', 'denpasar', 'indonesia',
+  'kota', 'provinsi', 'kabupaten', 'periode', 'triwulan', 'kuartal', 'studi', 'kasus', 'proyek', 'laporan',
+]);
 
 export function findBibliographySection(text) {
   const source = String(text || '');
@@ -169,7 +179,7 @@ function extractInTextCitations(bodyText) {
       if (itemMatch && itemMatch[2]) {
         const authorPart = itemMatch[1].trim();
         const surname = authorPart.split(/[\s,&]/)[0].toLowerCase();
-        if (surname.length < 2) continue;
+        if (surname.length < 2 || NON_AUTHOR_CITE_WORDS.has(surname)) continue;
         const key = `${m.index}:${surname}:${itemMatch[2]}`;
         if (!seenPos.has(key)) {
           seenPos.add(key);
@@ -188,6 +198,7 @@ function extractInTextCitations(bodyText) {
   for (const m of bodyText.matchAll(APA_NARRATIVE_RE)) {
     const authorPart = m[1].trim();
     const surname = authorPart.split(/[\s,&]/)[0].toLowerCase();
+    if (surname.length < 2 || NON_AUTHOR_CITE_WORDS.has(surname)) continue;
     const key = `${m.index}:${surname}:${m[2]}`;
     if (!seenPos.has(key)) {
       seenPos.add(key);
@@ -590,14 +601,24 @@ export async function validateCitations(text, {
 
   const matchedBibIndices = new Set();
 
-  const entryMatchesAuthor = (entry, authorKey) => {
+  const hasIeeeBib = bibEntries.some((e) => e.ieee_number !== null);
+  const entryMatchesAuthor = (entry, authorKey, citeYear = null) => {
     if (!authorKey) return false;
     if (entry.author_key === authorKey) return true;
-    return Array.isArray(entry.author_tokens) && entry.author_tokens.includes(authorKey);
+    if (Array.isArray(entry.author_tokens) && entry.author_tokens.includes(authorKey)) return true;
+    // Also match institutional/standard acronyms inside the entry title when years match (e.g. WCAG 2.2 <-> W3C 2023).
+    if (citeYear && entry.year === citeYear && authorKey.length >= 3) {
+      const escaped = authorKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'iu').test(entry.raw)) {
+        return true;
+      }
+    }
+    return false;
   };
 
   for (const cite of inText) {
     if (cite.format === 'ieee') {
+      if (bib.found && !hasIeeeBib && bibEntries.length > 0) continue;
       for (const num of cite.numbers) {
         const found = bibEntries.find((e) => e.ieee_number === num || e.index === num);
         if (!found) {
@@ -608,7 +629,7 @@ export async function validateCitations(text, {
       }
     } else if (cite.format === 'author_year') {
       const exactMatches = bibEntries.filter((e) =>
-        entryMatchesAuthor(e, cite.author_key) && (!cite.year || !e.year || e.year === cite.year),
+        entryMatchesAuthor(e, cite.author_key, cite.year) && (!cite.year || !e.year || e.year === cite.year),
       );
       if (exactMatches.length > 0) {
         for (const m of exactMatches) matchedBibIndices.add(m.index);

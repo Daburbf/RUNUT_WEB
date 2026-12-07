@@ -877,12 +877,12 @@ async function copyRevised() {
             </div>
 
             <!-- LAPORAN ORISINALITAS, SITASI, & PRESERVASI DOKUMEN -->
-            <div class="mt-4 grid gap-4 lg:grid-cols-2">
+            <div class="mt-4 space-y-4">
               <!-- Orisinalitas & Kemiripan -->
               <div v-if="similarityReport" class="border-2 border-black p-4">
                 <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Orisinalitas &amp; Kemiripan</p>
                 <p class="mt-2 text-xs leading-relaxed text-black/65">{{ similarityReport.scope_note }}</p>
-                <dl class="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase">
+                <dl class="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase sm:grid-cols-4">
                   <div class="border border-black/15 bg-[#F8F8F8] p-2">
                     <dt class="text-black/50">Total Temuan</dt>
                     <dd class="mt-0.5 text-sm font-black">{{ similarityReport.summary?.total_findings ?? 0 }}</dd>
@@ -915,34 +915,8 @@ async function copyRevised() {
                 </ul>
               </div>
 
-              <!-- Status Preservasi Dokumen -->
-              <div class="border-2 border-black p-4">
-                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Preservasi Dokumen</p>
-                <p v-if="preservation" class="mt-2 text-xs leading-relaxed text-black/70">{{ preservation.note }}</p>
-                <ul v-if="preservation?.checks" class="mt-3 space-y-1.5 font-mono text-[10px] uppercase">
-                  <li v-for="(ok, key) in preservation.checks" :key="key" class="flex items-center justify-between border-b border-black/10 pb-1">
-                    <span class="text-black/70">{{ key.replace(/_/g, ' ') }}</span>
-                    <span :class="ok ? 'font-bold text-green-700' : 'font-bold text-[#FF3000]'">
-                      {{ ok ? 'TERVERIFIKASI' : 'TIDAK DIKONFIRMASI' }}
-                    </span>
-                  </li>
-                </ul>
-                <p v-else class="mt-2 text-xs text-black/50">
-                  Unggah berkas .DOCX asli untuk preservasi tata letak, font, tabel, gambar, dan header/footer secara utuh.
-                </p>
-                <div v-if="ocrReport?.ocr_applied" class="mt-3 border-t border-black/15 pt-2.5 text-xs">
-                  <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/70">
-                    OCR PDF Pindai ({{ ocrReport.language }}) · Keyakinan {{ ocrReport.average_confidence }}%
-                  </p>
-                  <p v-if="ocrReport.needs_user_verification" class="mt-1 text-[#FF3000]">
-                    <i class="fa-solid fa-triangle-exclamation mr-1"></i>
-                    {{ ocrReport.uncertain_segments?.length || 0 }} baris hasil OCR memiliki keyakinan rendah — periksa angka, nama, dan istilah teknis secara manual.
-                  </p>
-                </div>
-              </div>
-
-              <!-- Validasi Sitasi & Daftar Pustaka (lebar penuh agar lega dan mudah dibaca) -->
-              <div v-if="citationReport" class="border-2 border-black p-5 lg:col-span-2">
+              <!-- Validasi Sitasi & Daftar Pustaka -->
+              <div v-if="citationReport" class="border-2 border-black p-5">
                 <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Sitasi &amp; Daftar Pustaka</p>
                 <dl class="mt-3 grid grid-cols-2 gap-3 font-mono text-[10px] uppercase sm:grid-cols-5">
                   <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
@@ -968,6 +942,17 @@ async function copyRevised() {
                     </dd>
                   </div>
                 </dl>
+
+                <div v-if="citationReport.missing_references?.length" class="mt-3 border border-red-800/30 bg-red-50 p-3 text-xs">
+                  <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-red-800">
+                    Sitasi di Naskah yang Belum Ada di Daftar Pustaka ({{ citationReport.missing_references.length }})
+                  </p>
+                  <ul class="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[11px]">
+                    <li v-for="(m, idx) in citationReport.missing_references" :key="idx" class="border border-red-800/30 bg-white px-2 py-0.5 text-red-800">
+                      {{ m.citation }}
+                    </li>
+                  </ul>
+                </div>
 
                 <div v-if="citationReport.bibliography_verification?.length" class="mt-4 border-t border-black/15 pt-3">
                   <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/60">

@@ -411,8 +411,15 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       const inferredAudience = profileInfo.audience || '';
       const inferredPurpose = profileInfo.purpose || '';
 
-      const enableExternal = process.env.ENABLE_EXTERNAL_VERIFICATION === 'true';
-      const verifyExternalCitations = req.body?.verify_citations === true || req.body?.verify_citations === 'true' || enableExternal;
+      const explicitlyDisabled = process.env.ENABLE_EXTERNAL_VERIFICATION === 'false'
+        || req.body?.verify_citations === false
+        || req.body?.verify_citations === 'false';
+      const explicitlyEnabled = req.body?.verify_citations === true
+        || req.body?.verify_citations === 'true'
+        || process.env.ENABLE_EXTERNAL_VERIFICATION === 'true';
+      const verifyExternalCitations = explicitlyDisabled
+        ? false
+        : (explicitlyEnabled || process.env.NODE_ENV !== 'test');
       const citationReport = await validateCitations(text, {
         verifyExternal: verifyExternalCitations,
         timeoutMs: 2500,

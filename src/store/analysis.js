@@ -159,6 +159,7 @@ export async function startJob({ text, title, file, aiConsent = false, idempoten
       form.append('file', file)
       if (title?.trim()) form.append('title', title.trim())
       form.append('ai_consent', aiConsent ? 'true' : 'false')
+      form.append('verify_citations', 'true')
       form.append('idempotency_key', idemKey)
       data = await api('/api/analysis', { method: 'POST', form })
     } else {
@@ -168,6 +169,7 @@ export async function startJob({ text, title, file, aiConsent = false, idempoten
           text,
           title: title?.trim() || 'Dokumen tanpa judul',
           ai_consent: Boolean(aiConsent),
+          verify_citations: true,
           idempotency_key: idemKey,
         },
       })
