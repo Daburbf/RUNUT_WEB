@@ -175,7 +175,7 @@ onMounted(loadAccountData)
           <div v-if="loading" class="p-8 text-center font-mono text-xs uppercase tracking-widest text-black/50">
             <i class="fa-solid fa-circle-notch fa-spin mr-2"></i>Memuat riwayat transaksi...
           </div>
-          <ul v-else-if="transactions.length" class="divide-y-2 divide-black/10">
+          <ul v-else-if="transactions.length" class="max-h-[420px] divide-y-2 divide-black/10 overflow-y-auto">
             <li v-for="tx in transactions" :key="tx.id" class="flex items-start justify-between gap-3 px-5 py-3.5 text-sm">
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
@@ -223,7 +223,7 @@ onMounted(loadAccountData)
           <div v-if="loading" class="p-8 text-center font-mono text-xs uppercase tracking-widest text-black/50">
             <i class="fa-solid fa-circle-notch fa-spin mr-2"></i>Memuat riwayat analisis...
           </div>
-          <ul v-else-if="recentDocs.length" class="divide-y-2 divide-black/10">
+          <ul v-else-if="recentDocs.length" class="max-h-[420px] divide-y-2 divide-black/10 overflow-y-auto">
             <li v-for="d in recentDocs" :key="d.id" class="flex items-center justify-between gap-3 px-5 py-3.5 text-sm">
               <div class="min-w-0 flex-1">
                 <p class="truncate font-bold uppercase tracking-wide">{{ d.title }}</p>
