@@ -7,6 +7,7 @@
 // Separates lexical similarity from semantic similarity, protects bibliography & direct
 // quotations, and never fabricates similarity scores or claims Turnitin equivalence.
 import { extractDocumentUrls, fetchAndExtractSource } from './sourceFetcher.js';
+import { isStructuralLine } from './stats.js';
 
 const WORD_RE = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
 
@@ -376,6 +377,31 @@ export async function fetchAccessibleExternalSources(text, opts = {}) {
   return out.sources;
 }
 
+function isStructuralPassage(str) {
+  const lines = String(str || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return false;
+  return lines.every((line) => isStructuralLine(line));
+}
+
+function collectStructuralNormalized(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    if (isStructuralLine(line)) {
+      const norm = normalizeText(line);
+      if (norm.length >= 6) out.push(norm);
+    }
+  }
+  return out;
+}
+
+function isPhraseFromStructuralTitle(phrase, structuralNorms) {
+  if (!phrase || !structuralNorms.length) return false;
+  for (const s of structuralNorms) {
+    if (s.includes(phrase) || (s.length >= 12 && phrase.includes(s))) return true;
+  }
+  return false;
+}
+
 export function analyzeSimilarity(text, {
   referenceTexts = [],
   externalSources = [],
@@ -383,8 +409,9 @@ export function analyzeSimilarity(text, {
 } = {}) {
   const sourceText = String(text || '');
   const bodyText = bibliographyStart > 0 ? sourceText.slice(0, bibliographyStart) : sourceText;
-  const sentences = splitSentencesWithOffsets(bodyText);
-  const paragraphs = splitParagraphsWithOffsets(bodyText);
+  const structuralNorms = collectStructuralNormalized(bodyText);
+  const sentences = splitSentencesWithOffsets(bodyText).filter((s) => !isStructuralPassage(s.text));
+  const paragraphs = splitParagraphsWithOffsets(bodyText).filter((p) => !isStructuralPassage(p.text));
   const findings = [];
   const seenKeys = new Set();
 
@@ -400,43 +427,17 @@ export function analyzeSimilarity(text, {
     return found ? found.paragraph_index : null;
   };
 
-  // 1. Internal repeated sentences
-  const sentenceMap = new Map();
-  for (const s of sentences) {
-    if (s.words.length < 6) continue;
-    const prev = sentenceMap.get(s.normalized);
-    if (prev) {
-      pushFinding({
-        start_pos: s.start,
-        end_pos: s.end,
-        paragraph_index: paragraphOfOffset(s.start),
-        original_passage: s.text,
-        matching_passage: prev.text,
-        source_title: 'Internal document repetition',
-        source_info: 'Internal document repetition',
-        source_url: null,
-        source_doi: null,
-        matching_phrase: s.text,
-        similarity_method: 'repeated_sentence',
-        category: 'repeated_phrase',
-        citation_status: isInsideQuotes(bodyText, s.start, s.end) ? 'direct_quotation' : 'internal_repetition',
-        explanation: 'Kalimat ini muncul berulang secara identik di bagian lain dokumen.',
-        suggested_correction: 'Pertahankan hanya di satu bagian atau rangkum secara berbeda bila konteksnya berbeda.',
-        recommended_correction: 'Pertahankan hanya di satu bagian atau rangkum secara berbeda bila konteksnya berbeda.',
-      });
-    } else {
-      sentenceMap.set(s.normalized, s);
-    }
-  }
-
-  // 2. Internal repeated & near-duplicate paragraphs (Turnitin-style full-paragraph scan)
+  // Run paragraph-level duplication before sentence/phrase checks so full-paragraph
+  // duplicates are reported as coherent Turnitin-style blocks instead of fragmented hits.
   const paraMap = new Map();
   const exactDupParaIndices = new Set();
+  const flaggedFullTexts = [];
   for (const p of paragraphs) {
     if (p.words.length < 12) continue;
     const prev = paraMap.get(p.normalized);
     if (prev) {
       exactDupParaIndices.add(p.paragraph_index);
+      flaggedFullTexts.push(p.normalized);
       pushFinding({
         start_pos: p.start,
         end_pos: p.end,
@@ -461,7 +462,7 @@ export function analyzeSimilarity(text, {
     }
   }
 
-  // 2b. Near-duplicate / high-overlap internal paragraphs
+  // Near-duplicate / high-overlap internal paragraphs
   const paraGrams = paragraphs.map((p) => ({
     p,
     grams3: new Set(buildNgrams(p.words, 3)),
@@ -491,6 +492,7 @@ export function analyzeSimilarity(text, {
       }
     }
     if (bestPrev) {
+      flaggedFullTexts.push(curr.p.normalized);
       pushFinding({
         start_pos: curr.p.start,
         end_pos: curr.p.end,
@@ -514,8 +516,43 @@ export function analyzeSimilarity(text, {
     }
   }
 
-  // 3. Internal repeated 5-gram phrases (excluding common academic expressions)
-  const docWords = tokenize(bodyText);
+  // Internal repeated sentences (skip those already inside a flagged duplicate paragraph)
+  const sentenceMap = new Map();
+  for (const s of sentences) {
+    if (s.words.length < 6) continue;
+    if (isPhraseFromStructuralTitle(s.normalized, structuralNorms)) continue;
+    const pIdx = paragraphOfOffset(s.start);
+    if (pIdx && exactDupParaIndices.has(pIdx)) continue;
+    const prev = sentenceMap.get(s.normalized);
+    if (prev) {
+      flaggedFullTexts.push(s.normalized);
+      pushFinding({
+        start_pos: s.start,
+        end_pos: s.end,
+        paragraph_index: pIdx,
+        original_passage: s.text,
+        matching_passage: prev.text,
+        source_title: 'Internal document repetition',
+        source_info: 'Internal document repetition',
+        source_url: null,
+        source_doi: null,
+        matching_phrase: s.text,
+        similarity_method: 'repeated_sentence',
+        category: 'repeated_phrase',
+        citation_status: isInsideQuotes(bodyText, s.start, s.end) ? 'direct_quotation' : 'internal_repetition',
+        explanation: 'Kalimat ini muncul berulang secara identik di bagian lain dokumen.',
+        suggested_correction: 'Pertahankan hanya di satu bagian atau rangkum secara berbeda bila konteksnya berbeda.',
+        recommended_correction: 'Pertahankan hanya di satu bagian atau rangkum secara berbeda bila konteksnya berbeda.',
+      });
+    } else {
+      sentenceMap.set(s.normalized, s);
+    }
+  }
+
+  // Internal repeated 5-gram phrases on body prose only, excluding structural titles/captions
+  // and passages already covered by paragraph/sentence findings.
+  const proseOnlyBody = bodyText.split('\n').filter((line) => !isStructuralLine(line)).join('\n');
+  const docWords = tokenize(proseOnlyBody);
   const fiveGrams = buildNgrams(docWords, 5);
   const gramCounts = new Map();
   for (const g of fiveGrams) {
@@ -524,6 +561,8 @@ export function analyzeSimilarity(text, {
   for (const [phrase, count] of gramCounts) {
     if (count < 2) continue;
     if (COMMON_ACADEMIC_EXPRESSIONS.has(phrase)) continue;
+    if (isPhraseFromStructuralTitle(phrase, structuralNorms)) continue;
+    if (flaggedFullTexts.some((t) => t.includes(phrase))) continue;
     pushFinding({
       original_passage: phrase,
       matching_passage: phrase,
@@ -535,7 +574,7 @@ export function analyzeSimilarity(text, {
       similarity_method: 'exact_phrase_matching',
       category: 'repeated_phrase',
       citation_status: 'internal_repetition',
-      explanation: `Frasa 5 kata "${phrase}" berulang ${count} kali di dalam dokumen.`,
+      explanation: `Frasa 5 kata "${phrase}" berulang ${count} kali di dalam tubuh teks.`,
       suggested_correction: 'Variasikan pengungkapan frasa ini bila bukan istilah teknis baku.',
       recommended_correction: 'Variasikan pengungkapan frasa ini bila bukan istilah teknis baku.',
     });
@@ -675,8 +714,15 @@ export function analyzeSimilarity(text, {
       }
     }
 
-    // Merge consecutive matched sentences within the same paragraph from the same source into Turnitin-style multi-sentence / paragraph blocks
+    // Merge consecutive matched sentences within the same paragraph from the same source
+    // into coherent multi-sentence or full-paragraph Turnitin-style blocks.
     const coveredParagraphs = new Set();
+    const paragraphSentenceCounts = new Map();
+    for (const s of sentences) {
+      const pIdx = paragraphOfOffset(s.start);
+      if (pIdx) paragraphSentenceCounts.set(pIdx, (paragraphSentenceCounts.get(pIdx) || 0) + 1);
+    }
+
     let idx = 0;
     while (idx < sentenceHits.length) {
       const group = [sentenceHits[idx]];
@@ -684,7 +730,9 @@ export function analyzeSimilarity(text, {
         const prev = group[group.length - 1];
         const next = sentenceHits[idx + 1];
         const sameParagraph = prev.paragraph_index && prev.paragraph_index === next.paragraph_index;
-        const consecutive = next.sIdx === prev.sIdx + 1;
+        const gap = next.sIdx - prev.sIdx;
+        const shortBridge = gap === 2 && sentences[prev.sIdx + 1]?.words?.length <= 10;
+        const consecutive = gap === 1 || shortBridge;
         const sameSource = prev.bestMatch.ref.label === next.bestMatch.ref.label;
         const sameCategory = prev.category === next.category;
         if (sameParagraph && consecutive && sameSource && sameCategory) {
@@ -698,9 +746,12 @@ export function analyzeSimilarity(text, {
 
       const first = group[0];
       const last = group[group.length - 1];
-      const isMergedBlock = group.length > 1;
-      const passageStart = first.s.start;
-      const passageEnd = last.s.end;
+      const paraObj = first.paragraph_index ? paragraphs.find((p) => p.paragraph_index === first.paragraph_index) : null;
+      const totalParaSents = first.paragraph_index ? (paragraphSentenceCounts.get(first.paragraph_index) || 1) : 1;
+      const promoteWholeParagraph = Boolean(paraObj && group.length >= 2 && (group.length / totalParaSents) >= 0.6);
+      const isMergedBlock = group.length > 1 || promoteWholeParagraph;
+      const passageStart = promoteWholeParagraph ? paraObj.start : first.s.start;
+      const passageEnd = promoteWholeParagraph ? paraObj.end : last.s.end;
       const fullPassage = bodyText.slice(passageStart, passageEnd);
       const avgScore = group.reduce((sum, g) => sum + g.bestMatch.score, 0) / group.length;
       const isSemanticOnly = group.every((g) => g.bestMatch.isSemanticOnly);

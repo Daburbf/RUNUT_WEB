@@ -4,7 +4,7 @@
 // and NEVER modifying the original uploaded file.
 import JSZip from 'jszip';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { inspectPdf } from '../pdfEditor.js';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
@@ -87,7 +87,20 @@ export async function annotateOriginalDocx(originalBuffer, findings = []) {
 }
 
 export async function annotateOriginalPdf(originalBuffer, findings = []) {
-  const inspection = await inspectPdf(originalBuffer);
+  if (!Buffer.isBuffer(originalBuffer) || originalBuffer.length === 0) {
+    return { ok: false, reason: 'Berkas PDF kosong atau tidak valid.' };
+  }
+
+  let inspection;
+  try {
+    inspection = await inspectPdf(originalBuffer);
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err?.message || 'Gagal membaca struktur PDF asli untuk anotasi.',
+    };
+  }
+
   if (inspection.is_scanned && !inspection.regions.length) {
     return {
       ok: false,
@@ -95,31 +108,71 @@ export async function annotateOriginalPdf(originalBuffer, findings = []) {
     };
   }
 
-  const pdfDoc = await PDFDocument.load(new Uint8Array(originalBuffer), { ignoreEncryption: true });
+  let pdfDoc;
+  try {
+    pdfDoc = await PDFDocument.load(new Uint8Array(originalBuffer), { ignoreEncryption: true });
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err?.message || 'PDF asli tidak dapat dibuka untuk penandaan highlight.',
+    };
+  }
+
+  const badgeFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
   const pages = pdfDoc.getPages();
   let annotatedCount = 0;
 
+  const normalizeWs = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+
   for (const f of findings) {
-    const needle = String(f.original_text || '').trim().toLowerCase().slice(0, 60);
+    const rawNeedle = normalizeWs(f.original_text);
+    const needle = rawNeedle.slice(0, 60);
     if (needle.length < 5) continue;
 
-    const region = inspection.regions.find((r) => r.text.toLowerCase().includes(needle)) ||
-      inspection.paragraphs.find((p) => p.text.toLowerCase().includes(needle));
-    if (!region) continue;
+    // Match multi-line passages across regions when possible, falling back to paragraph bbox.
+    const matchedRegions = inspection.regions.filter((r) => {
+      const rText = normalizeWs(r.text);
+      return rText.includes(needle) || (rawNeedle.length >= 24 && rText.length >= 16 && rawNeedle.includes(rText));
+    });
+    const targets = matchedRegions.length
+      ? matchedRegions
+      : [inspection.paragraphs.find((p) => normalizeWs(p.text).includes(needle))].filter(Boolean);
 
-    const pdfPage = pages[region.page - 1];
-    if (!pdfPage) continue;
+    if (!targets.length) continue;
 
     const color = PDF_HIGHLIGHT_RGB[f.highlight_color] || PDF_HIGHLIGHT_RGB.yellow;
-    // Non-destructive translucent highlight overlay — preserves original text selectability, images, and layout!
-    pdfPage.drawRectangle({
-      x: Math.max(0, region.bbox.x - 1),
-      y: Math.max(0, region.bbox.y - 2),
-      width: region.bbox.width + 2,
-      height: region.bbox.height + 4,
-      color,
-      opacity: 0.24,
-    });
+    for (let tIdx = 0; tIdx < targets.length; tIdx++) {
+      const region = targets[tIdx];
+      const pdfPage = pages[region.page - 1];
+      if (!pdfPage || !region.bbox) continue;
+
+      const { width: pageW, height: pageH } = pdfPage.getSize();
+      const bx = Number.isFinite(region.bbox.x) ? region.bbox.x : 0;
+      const by = Number.isFinite(region.bbox.y) ? region.bbox.y : 0;
+      const bw = Number.isFinite(region.bbox.width) ? Math.max(4, region.bbox.width) : 20;
+      const bh = Number.isFinite(region.bbox.height) ? Math.max(8, region.bbox.height) : 12;
+
+      pdfPage.drawRectangle({
+        x: Math.max(0, bx - 1),
+        y: Math.max(0, by - 2),
+        width: Math.min(pageW, bw + 2),
+        height: Math.min(pageH, bh + 4),
+        color,
+        opacity: 0.24,
+      });
+
+      // Place a compact finding ID tag on the first highlighted line for cross-referencing with the report.
+      if (tIdx === 0 && f.finding_id) {
+        const label = String(f.finding_id).replace(/[^\x20-\x7E]/g, '');
+        if (label) {
+          const tagW = badgeFont.widthOfTextAtSize(label, 6.5) + 6;
+          const tagX = Math.max(4, Math.min(pageW - tagW - 6, bx + bw + 4));
+          const tagY = Math.max(4, Math.min(pageH - 12, by + bh - 8));
+          pdfPage.drawRectangle({ x: tagX, y: tagY - 1.5, width: tagW, height: 9.5, color });
+          pdfPage.drawText(label, { x: tagX + 3, y: tagY + 1, size: 6.5, font: badgeFont, color: rgb(1, 1, 1) });
+        }
+      }
+    }
     annotatedCount += 1;
   }
 

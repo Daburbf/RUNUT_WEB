@@ -27,6 +27,47 @@ export const COMMON_WORDS = new Set([
   'kita', 'kami', 'mereka', 'dia', 'anda', 'nya', 'the', 'of', 'a', 'an',
 ]);
 
+const STRUCTURAL_CAPTION_RE = /^\s*(?:tabel|table|tbl\.?|gambar|gbr\.?|figure|fig\.?|bagan|grafik|diagram|lampiran|appendix|skema|peta|rumus|persamaan)\s+[0-9ivxlcdm]+(?:[.\-][0-9a-z]+)*(?:\s*[:.\-–—]|\s+\S|$)/i;
+const CAPTION_BODY_VERB_RE = /^\s*(?:tabel|table|tbl\.?|gambar|gbr\.?|figure|fig\.?|bagan|grafik|diagram|lampiran|appendix|skema|peta|rumus|persamaan)\s+[0-9ivxlcdm]+(?:[.\-][0-9a-z]+)*\s+(?:menunjukkan|memperlihatkan|menjelaskan|menyajikan|menggambarkan|merangkum|menampilkan|memuat|berisi|adalah|merupakan|di\s+atas|di\s+bawah|tersebut|shows?|presents?|illustrates?|summarizes?|displays?|contains?|demonstrates?|indicates?|depicts?|is|are|was|were)\b/i;
+const STRUCTURAL_CHAPTER_RE = /^\s*(?:bab|chapter|bagian|subbab|section)\s+[0-9ivxlcdm]+\b/i;
+const STRUCTURAL_NUMBERED_HEADING_RE = /^\s*\d+(?:\.\d+){1,4}\.?\s+\S+/;
+const STRUCTURAL_SECTION_NAME_RE = /^\s*(?:daftar\s+(?:isi|tabel|gambar|lampiran|pustaka|singkatan|simbol|istilah)|kata\s+pengantar|abstrak|abstract|pendahuluan|tinjauan\s+pustaka|landasan\s+teori|metodologi\s+penelitian|metode\s+penelitian|hasil\s+dan\s+pembahasan|pembahasan|kesimpulan\s+dan\s+saran|kesimpulan|saran|penutup|ucapan\s+terima\s+kasih|lembar\s+pengesahan|halaman\s+judul|halaman\s+pengesahan|table\s+of\s+contents|list\s+of\s+(?:tables|figures)|references|bibliography|acknowledgements?)\s*$/i;
+const STRUCTURAL_COVER_META_RE = /^\s*(?:kode\s+mata\s+kuliah|mata\s+kuliah|disusun\s+oleh|oleh\s*:|dosen\s+pengampu|pembimbing|program\s+studi|fakultas|jurusan|departemen|nim\s*:|npm\s*:|kelas\s*:|semester\s*:|tahun\s+akademik)\b/i;
+const TOC_LEADER_RE = /(?:\.{3,}\s*\d+\s*$|\s{2,}\d{1,4}\s*$)/;
+
+// Structural lines (headings, cover titles, table/figure captions, TOC entries)
+// repeat naturally across a document and must not count as prose repetition or similarity.
+export function isStructuralLine(line) {
+  const trimmed = String(line || '').trim();
+  if (!trimmed) return false;
+  const words = trimmed.match(WORD_RE) || [];
+  if (words.length === 0) return false;
+
+  if (STRUCTURAL_CAPTION_RE.test(trimmed) && words.length <= 22 && !CAPTION_BODY_VERB_RE.test(trimmed)) return true;
+  if (STRUCTURAL_CHAPTER_RE.test(trimmed) && words.length <= 16) return true;
+  if (STRUCTURAL_SECTION_NAME_RE.test(trimmed)) return true;
+  if (STRUCTURAL_COVER_META_RE.test(trimmed) && words.length <= 16) return true;
+  if (TOC_LEADER_RE.test(trimmed) && words.length <= 20) return true;
+
+  if (STRUCTURAL_NUMBERED_HEADING_RE.test(trimmed) && words.length <= 14 && !/[.!?]$/.test(trimmed)) {
+    return true;
+  }
+
+  // Short ALL-CAPS titles or running headers (e.g. cover page titles, chapter banners)
+  const letters = trimmed.replace(/[^\p{L}]/gu, '');
+  if (letters.length >= 4 && words.length <= 16 && !/[a-z]/.test(trimmed) && !/[.!?]$/.test(trimmed)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function stripStructuralLines(text) {
+  const lines = String(text || '').split('\n');
+  const kept = lines.filter((line) => !isStructuralLine(line));
+  return kept.join('\n');
+}
+
 export function countWords(text) {
   const m = text.match(WORD_RE);
   return m ? m.length : 0;
@@ -105,7 +146,10 @@ function repeatedOpenings(sentences, size = 3) {
 // bukan berasal dari perkiraan model. Normalisasi hanya untuk penghitungan;
 // teks yang disunting pengguna tidak pernah diubah.
 export function computeStats(text) {
+  const prose = stripStructuralLines(text);
+  const analysisText = prose.trim() ? prose : text;
   const sentences = splitSentences(text);
+  const proseSentences = splitSentences(analysisText);
   const words = text.match(WORD_RE) || [];
   const lengths = sentences.map((s) => (s.text.match(WORD_RE) || []).length);
   const count = lengths.length;
@@ -122,9 +166,9 @@ export function computeStats(text) {
     sentence_length_variation: Math.round(Math.sqrt(variance) * 10) / 10,
     longest_sentence_words: count ? Math.max(...lengths) : 0,
     shortest_sentence_words: count ? Math.min(...lengths) : 0,
-    top_words: wordFreq(text).slice(0, 10),
-    top_phrases: [...phraseFreq(text, 2), ...phraseFreq(text, 3)].sort((a, b) => b.count - a.count).slice(0, 10),
-    repeated_openings: repeatedOpenings(sentences),
+    top_words: wordFreq(analysisText).slice(0, 10),
+    top_phrases: [...phraseFreq(analysisText, 2), ...phraseFreq(analysisText, 3)].sort((a, b) => b.count - a.count).slice(0, 10),
+    repeated_openings: repeatedOpenings(proseSentences),
   };
 }
 
@@ -142,9 +186,12 @@ const clamp01 = (n) => Math.max(0, Math.min(1, Number.isFinite(n) ? n : 0));
 const pct = (n) => Math.round(clamp01(n) * 100);
 
 export function computeScores(text, stats = computeStats(text)) {
-  const words = [...text.toLowerCase().matchAll(WORD_RE)].map((m) => m[0]);
+  const prose = stripStructuralLines(text);
+  const analysisText = prose.trim() ? prose : text;
+  const words = [...analysisText.toLowerCase().matchAll(WORD_RE)].map((m) => m[0]);
   const total = words.length;
-  const sentences = stats.sentence_count;
+  const proseSentences = splitSentences(analysisText);
+  const sentences = proseSentences.length || stats.sentence_count;
   const content = words.filter((w) => w.length > 2 && !COMMON_WORDS.has(w));
   const repeatContent = content.length ? 1 - new Set(content).size / content.length : 0;
   const phraseRepeats = stats.top_phrases.reduce((a, p) => a + (p.count - 1) * p.words, 0);
@@ -156,7 +203,7 @@ export function computeScores(text, stats = computeStats(text)) {
     repeat_opening: sentences > 1 ? clamp01(openingRepeats / (sentences - 1)) : 0,
   };
   const cv = stats.avg_sentence_length ? stats.sentence_length_variation / stats.avg_sentence_length : 1;
-  const lens = splitSentences(text).map((x) => (x.text.match(WORD_RE) || []).length);
+  const lens = proseSentences.map((x) => (x.text.match(WORD_RE) || []).length);
   const shortShare = lens.length ? lens.filter((n) => n > 0 && n < 6).length / lens.length : 0;
   const a = {
     sentence_uniformity: sentences ? clamp01((0.55 - cv) / 0.45) : 0,

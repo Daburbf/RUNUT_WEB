@@ -664,10 +664,30 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
   const report = buildAnalysisReport({ document: doc, analysis, issues });
 
   if (format === 'pdf') {
-    const pdfBuf = await generateAnalysisReportPdf(report);
+    let annotatedOriginalPdfBuffer = null;
+    try {
+      const orig = await getOriginalUploadPersistent(doc.id, { userId: doc.user_id });
+      if (orig?.ext === 'pdf' && Buffer.isBuffer(orig.buffer)) {
+        const annotated = await annotateOriginalPdf(orig.buffer, report.findings);
+        annotatedOriginalPdfBuffer = annotated.ok ? annotated.buffer : orig.buffer;
+      } else if (orig?.ext === 'docx' && Buffer.isBuffer(orig.buffer)) {
+        const converted = await convertDocxBufferToPdf(orig.buffer);
+        if (converted?.ok && Buffer.isBuffer(converted.buffer)) {
+          const annotated = await annotateOriginalPdf(converted.buffer, report.findings);
+          annotatedOriginalPdfBuffer = annotated.ok ? annotated.buffer : converted.buffer;
+        }
+      }
+    } catch {
+      annotatedOriginalPdfBuffer = null;
+    }
+
+    const pdfBuf = await generateAnalysisReportPdf(report, { annotatedOriginalPdfBuffer });
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${safe}-analysis-report.pdf"`);
     res.setHeader('X-Report-Artifact', 'analysis-report-pdf');
+    if (annotatedOriginalPdfBuffer) {
+      res.setHeader('X-Report-Includes-Original-Template', 'true');
+    }
     return res.send(pdfBuf);
   }
 

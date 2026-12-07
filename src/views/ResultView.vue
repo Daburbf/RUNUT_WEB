@@ -262,6 +262,18 @@ const bar = (v) => Math.max(0, Math.min(100, Number(v) || 0))
 const numberOf = (i) => issues.value.indexOf(i) + 1
 const narrow = () => window.innerWidth < 1024
 
+function stepIssue(delta) {
+  const list = visible.value
+  if (!list.length) return
+  const curIdx = list.findIndex((i) => i.id === selected.value)
+  const nextIdx = curIdx === -1 ? (delta > 0 ? 0 : list.length - 1) : (curIdx + delta + list.length) % list.length
+  const target = list[nextIdx]
+  if (target) {
+    pickFromCard(target.id)
+    locate(target.id)
+  }
+}
+
 function say(msg) {
   notice.value = msg
   clearTimeout(say.t)
@@ -631,21 +643,20 @@ async function copyRevised() {
             <i class="fa-solid fa-check-double mr-1"></i>Terapkan Semua
           </button>
 
-          <!-- Dropdown Download Analysis Report -->
           <details ref="reportEl" class="relative">
             <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 border-2 border-black bg-white px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-black hover:bg-black hover:text-white">
-              <i class="fa-solid fa-file-shield text-[10px] text-[#FF3000]"></i>Download Analysis Report<i class="fa-solid fa-chevron-down text-[9px]"></i>
+              <i class="fa-solid fa-file-shield text-[10px] text-[#FF3000]"></i>Laporan Analisis (Gratis)<i class="fa-solid fa-chevron-down text-[9px]"></i>
             </summary>
-            <div class="absolute right-0 z-40 mt-1 w-56 border-2 border-black bg-white">
+            <div class="absolute right-0 z-40 mt-1 w-64 border-2 border-black bg-white">
               <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
-                Laporan Analisis Terpisah
+                Ringkasan &amp; Template Beranotasi
               </div>
               <button
                 type="button"
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('pdf')"
               >
-                <span>PDF Report</span>
+                <span>Laporan PDF + Sorotan</span>
                 <i class="fa-regular fa-file-pdf text-[#FF3000]"></i>
               </button>
               <button
@@ -653,7 +664,7 @@ async function copyRevised() {
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('docx')"
               >
-                <span>DOCX Report</span>
+                <span>Laporan DOCX</span>
                 <i class="fa-regular fa-file-word text-blue-700"></i>
               </button>
               <button
@@ -662,20 +673,19 @@ async function copyRevised() {
                 class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('annotated')"
               >
-                <span>Annotated Original</span>
+                <span>Salinan Asli Beranotasi</span>
                 <i class="fa-solid fa-highlighter text-amber-600"></i>
               </button>
             </div>
           </details>
 
-          <!-- Dropdown Unduh (1 Token) -->
           <details ref="dlEl" class="relative">
             <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 border-2 border-black bg-black px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#FF3000] hover:bg-[#FF3000]">
-              <i class="fa-solid fa-download text-[10px]"></i>Unduh (-1 Token)<i class="fa-solid fa-chevron-down text-[9px]"></i>
+              <i class="fa-solid fa-download text-[10px]"></i>Unduh Revisi (-1 Token)<i class="fa-solid fa-chevron-down text-[9px]"></i>
             </summary>
-            <div class="absolute right-0 z-40 mt-1 w-52 border-2 border-black bg-white">
+            <div class="absolute right-0 z-40 mt-1 w-56 border-2 border-black bg-white">
               <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
-                Ekspor Revisi · 1 Token
+                Dokumen Bersih Siap Kumpul · 1 Token
               </div>
               <button
                 v-for="f in ['pdf', 'docx', 'txt']"
@@ -1075,19 +1085,41 @@ async function copyRevised() {
               </h2>
             </div>
 
-            <div v-if="summary.length" class="flex items-center gap-1.5">
-              <label for="category-filter" class="sr-only">Filter kategori</label>
-              <select
-                id="category-filter"
-                :value="filter || ''"
-                class="h-8 border border-black bg-white px-2 font-mono text-[10px] font-bold uppercase tracking-wider text-black focus:outline-none"
-                @change="filter = $event.target.value || null"
-              >
-                <option value="">Semua Kategori ({{ issues.length }})</option>
-                <option v-for="s in summary" :key="s.type" :value="s.type">
-                  {{ CATEGORIES[s.type].label }} ({{ s.count }})
-                </option>
-              </select>
+            <div class="flex items-center gap-1.5">
+              <div v-if="visible.length > 1" class="flex items-center gap-1">
+                <button
+                  type="button"
+                  class="flex h-8 w-7 items-center justify-center border border-black/30 bg-white text-[10px] hover:bg-[#F2F2F2]"
+                  title="Temuan sebelumnya"
+                  aria-label="Temuan sebelumnya"
+                  @click="stepIssue(-1)"
+                >
+                  <i class="fa-solid fa-chevron-up"></i>
+                </button>
+                <button
+                  type="button"
+                  class="flex h-8 w-7 items-center justify-center border border-black/30 bg-white text-[10px] hover:bg-[#F2F2F2]"
+                  title="Temuan berikutnya"
+                  aria-label="Temuan berikutnya"
+                  @click="stepIssue(1)"
+                >
+                  <i class="fa-solid fa-chevron-down"></i>
+                </button>
+              </div>
+              <template v-if="summary.length">
+                <label for="category-filter" class="sr-only">Filter kategori</label>
+                <select
+                  id="category-filter"
+                  :value="filter || ''"
+                  class="h-8 border border-black bg-white px-2 font-mono text-[10px] font-bold uppercase tracking-wider text-black focus:outline-none"
+                  @change="filter = $event.target.value || null"
+                >
+                  <option value="">Semua Kategori ({{ issues.length }})</option>
+                  <option v-for="s in summary" :key="s.type" :value="s.type">
+                    {{ CATEGORIES[s.type].label }} ({{ s.count }})
+                  </option>
+                </select>
+              </template>
             </div>
           </div>
 

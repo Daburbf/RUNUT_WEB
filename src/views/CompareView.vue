@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '../components/BaseButton.vue'
 import BaseCard from '../components/BaseCard.vue'
@@ -13,6 +13,11 @@ const draft = ref(documents.getCurrent())
 const preservation = ref(null)
 const error = ref('')
 const viewMode = ref('diff') // 'diff' | 'side'
+const diffFilter = ref('compact') // 'modified' | 'compact' | 'all'
+const expandedGroups = ref(new Set())
+const searchQuery = ref('')
+const activeChangeIdx = ref(0)
+const copied = ref(false)
 
 const original = computed(() => draft.value?.document?.original_text || '')
 const revised = computed(() => draft.value?.document?.revised_text || draft.value?.revised_text || '')
@@ -23,7 +28,7 @@ const appliedChanges = computed(() => issues.value.filter((i) => i.decision === 
 const rejectedChanges = computed(() => issues.value.filter((i) => i.decision === 'rejected'))
 const pendingChanges = computed(() => issues.value.filter((i) => i.decision === 'active'))
 
-// Word-level LCS diff for clear added/removed wording preview (purely visual; never mutates original)
+// Word-level LCS diff for visual preview only; original text stays immutable.
 function diffWords(oldText, newText) {
   const a = String(oldText || '').split(/(\s+)/).filter((t) => t.length > 0)
   const b = String(newText || '').split(/(\s+)/).filter((t) => t.length > 0)
@@ -67,13 +72,15 @@ const paragraphPairs = computed(() => {
   const revParas = revised.value.split('\n')
   const count = Math.max(origParas.length, revParas.length)
   const rows = []
+  let seq = 0
   for (let idx = 0; idx < count; idx++) {
     const o = origParas[idx] ?? ''
     const r = revParas[idx] ?? ''
     if (!o.trim() && !r.trim()) continue
+    seq += 1
     const isModified = o !== r
     rows.push({
-      index: idx + 1,
+      index: seq,
       original: o,
       revised: r,
       modified: isModified,
@@ -83,10 +90,100 @@ const paragraphPairs = computed(() => {
   return rows
 })
 
+const modifiedRows = computed(() => paragraphPairs.value.filter((r) => r.modified))
+const unchangedCount = computed(() => paragraphPairs.value.length - modifiedRows.value.length)
+
+watch(
+  () => modifiedRows.value.length,
+  (len) => {
+    if (len > 0 && diffFilter.value === 'all') return
+    diffFilter.value = len > 0 ? 'compact' : 'all'
+    activeChangeIdx.value = 0
+  },
+  { immediate: true },
+)
+
+const filteredRows = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  let base = paragraphPairs.value
+  if (diffFilter.value === 'modified') {
+    base = modifiedRows.value
+  }
+  if (!q) return base
+  return base.filter(
+    (r) => r.original.toLowerCase().includes(q) || r.revised.toLowerCase().includes(q),
+  )
+})
+
+// Collapse consecutive unchanged paragraphs in compact mode so long documents stay scannable.
+const displayItems = computed(() => {
+  const rows = filteredRows.value
+  if (diffFilter.value !== 'compact' || searchQuery.value.trim()) {
+    return rows.map((row) => ({ kind: 'row', key: `p-${row.index}`, row }))
+  }
+
+  const items = []
+  let i = 0
+  while (i < rows.length) {
+    if (rows[i].modified) {
+      items.push({ kind: 'row', key: `p-${rows[i].index}`, row: rows[i] })
+      i += 1
+      continue
+    }
+    const start = i
+    while (i < rows.length && !rows[i].modified) i += 1
+    const run = rows.slice(start, i)
+    const groupKey = `g-${run[0].index}-${run[run.length - 1].index}`
+    if (run.length <= 2 || expandedGroups.value.has(groupKey)) {
+      for (const row of run) {
+        items.push({ kind: 'row', key: `p-${row.index}`, row })
+      }
+      if (run.length > 2) {
+        items.push({
+          kind: 'collapse',
+          key: `${groupKey}-hide`,
+          groupKey,
+          count: run.length,
+          from: run[0].index,
+          to: run[run.length - 1].index,
+        })
+      }
+    } else {
+      items.push({
+        kind: 'collapsed',
+        key: groupKey,
+        groupKey,
+        count: run.length,
+        from: run[0].index,
+        to: run[run.length - 1].index,
+      })
+    }
+  }
+  return items
+})
+
+function toggleGroup(groupKey) {
+  const next = new Set(expandedGroups.value)
+  if (next.has(groupKey)) next.delete(groupKey)
+  else next.add(groupKey)
+  expandedGroups.value = next
+}
+
+function jumpToChange(delta) {
+  const list = modifiedRows.value
+  if (!list.length) return
+  activeChangeIdx.value = (activeChangeIdx.value + delta + list.length) % list.length
+  const target = list[activeChangeIdx.value]
+  const el = document.getElementById(`diff-para-${target.index}`)
+  if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
 async function copy() {
   try {
     await navigator.clipboard.writeText(revised.value)
     error.value = ''
+    copied.value = true
+    setTimeout(() => { copied.value = false }, 2000)
   } catch {
     error.value = 'Gagal menyalin ke clipboard.'
   }
@@ -133,7 +230,7 @@ onMounted(async () => {
           <i class="fa-solid fa-arrow-left"></i>Kembali ke hasil &amp; unduh
         </BaseButton>
         <BaseButton variant="secondary" size="sm" @click="copy">
-          <i class="fa-regular fa-copy"></i>Salin revisi
+          <i :class="copied ? 'fa-solid fa-check' : 'fa-regular fa-copy'"></i>{{ copied ? 'Tersalin' : 'Salin revisi' }}
         </BaseButton>
       </div>
     </div>
@@ -142,7 +239,6 @@ onMounted(async () => {
       <span class="text-[#FF3000]">■</span> {{ error }}
     </p>
 
-    <!-- Status Validasi Integritas Template Asli -->
     <div
       v-if="preservation?.has_original_file"
       :class="[
@@ -161,7 +257,6 @@ onMounted(async () => {
       <p v-if="preservation.note" class="mt-1 font-sans text-xs leading-relaxed">{{ preservation.note }}</p>
     </div>
 
-    <!-- Ringkasan Perubahan Diterima / Ditolak / Menunggu -->
     <div v-if="draft?.document" class="mt-6 grid grid-cols-3 gap-3">
       <div class="border-2 border-black bg-white p-3">
         <p class="font-mono text-[10px] uppercase tracking-widest text-black/50">Diterima</p>
@@ -181,44 +276,160 @@ onMounted(async () => {
       Belum ada saran yang diterapkan, jadi teks revisi masih sama dengan teks asli.
     </p>
 
-    <!-- Switcher Mode Tampilan -->
-    <div v-if="draft?.document" class="mt-6 flex items-center gap-2">
-      <button
-        type="button"
-        :class="['border-2 border-black px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider', viewMode === 'diff' ? 'bg-black text-white' : 'bg-white text-black']"
-        @click="viewMode = 'diff'"
-      >
-        Sorotan Perubahan per Paragraf
-      </button>
-      <button
-        type="button"
-        :class="['border-2 border-black px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider', viewMode === 'side' ? 'bg-black text-white' : 'bg-white text-black']"
-        @click="viewMode = 'side'"
-      >
-        Berdampingan (Utuh)
-      </button>
+    <div v-if="draft?.document" class="mt-6 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          :class="['border-2 border-black px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider', viewMode === 'diff' ? 'bg-black text-white' : 'bg-white text-black']"
+          @click="viewMode = 'diff'"
+        >
+          Sorotan Perubahan
+        </button>
+        <button
+          type="button"
+          :class="['border-2 border-black px-3 py-1.5 font-mono text-xs font-bold uppercase tracking-wider', viewMode === 'side' ? 'bg-black text-white' : 'bg-white text-black']"
+          @click="viewMode = 'side'"
+        >
+          Berdampingan (Utuh)
+        </button>
+      </div>
+
+      <div v-if="viewMode === 'diff' && modifiedRows.length > 0" class="flex items-center gap-1.5 font-mono text-[11px]">
+        <span class="text-black/60">{{ activeChangeIdx + 1 }}/{{ modifiedRows.length }} revisi</span>
+        <button
+          type="button"
+          class="border border-black/30 bg-white px-2 py-1 font-bold uppercase hover:bg-[#F2F2F2]"
+          title="Perubahan sebelumnya"
+          @click="jumpToChange(-1)"
+        >
+          <i class="fa-solid fa-chevron-up"></i>
+        </button>
+        <button
+          type="button"
+          class="border border-black/30 bg-white px-2 py-1 font-bold uppercase hover:bg-[#F2F2F2]"
+          title="Perubahan berikutnya"
+          @click="jumpToChange(1)"
+        >
+          <i class="fa-solid fa-chevron-down"></i>
+        </button>
+      </div>
     </div>
 
-    <!-- Mode 1: Paragraf per Paragraf dengan Kata Dihapus & Ditambahkan -->
-    <div v-if="draft?.document && viewMode === 'diff'" class="mt-6 space-y-4">
-      <BaseCard v-for="row in paragraphPairs" :key="row.index" :class="row.modified ? '!border-[#FF3000]' : ''">
-        <div class="flex items-center justify-between border-b border-black/15 bg-[#F7F7F7] px-5 py-2 font-mono text-[11px] uppercase tracking-wider">
-          <span>Paragraf {{ row.index }}</span>
-          <span :class="row.modified ? 'font-bold text-[#FF3000]' : 'text-black/45'">
-            {{ row.modified ? 'Direvisi' : 'Tidak berubah' }}
-          </span>
+    <!-- Mode 1: Panel diff terpadu yang ringkas (tidak menumpuk kartu panjang ke bawah) -->
+    <BaseCard v-if="draft?.document && viewMode === 'diff'" class="mt-4">
+      <div class="flex flex-col gap-3 border-b-2 border-black bg-[#F2F2F2] px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex flex-wrap items-center gap-1.5 font-mono text-[11px] uppercase tracking-wider">
+          <button
+            type="button"
+            :class="[
+              'border px-2.5 py-1 font-bold',
+              diffFilter === 'compact' ? 'border-black bg-black text-white' : 'border-black/25 bg-white text-black/75 hover:border-black',
+            ]"
+            @click="diffFilter = 'compact'"
+          >
+            Ringkas ({{ modifiedRows.length }} diubah)
+          </button>
+          <button
+            type="button"
+            :class="[
+              'border px-2.5 py-1 font-bold',
+              diffFilter === 'modified' ? 'border-black bg-black text-white' : 'border-black/25 bg-white text-black/75 hover:border-black',
+            ]"
+            @click="diffFilter = 'modified'"
+          >
+            Hanya Direvisi ({{ modifiedRows.length }})
+          </button>
+          <button
+            type="button"
+            :class="[
+              'border px-2.5 py-1 font-bold',
+              diffFilter === 'all' ? 'border-black bg-black text-white' : 'border-black/25 bg-white text-black/75 hover:border-black',
+            ]"
+            @click="diffFilter = 'all'"
+          >
+            Semua ({{ paragraphPairs.length }})
+          </button>
         </div>
-        <div class="p-5 text-[15px] leading-8">
-          <template v-for="(tok, idx) in row.tokens" :key="idx">
-            <del v-if="tok.type === 'del'" class="bg-red-100 px-0.5 text-red-800 line-through">{{ tok.text }}</del>
-            <ins v-else-if="tok.type === 'ins'" class="bg-emerald-100 px-0.5 font-medium text-emerald-900 no-underline">{{ tok.text }}</ins>
-            <span v-else>{{ tok.text }}</span>
-          </template>
-        </div>
-      </BaseCard>
-    </div>
 
-    <!-- Mode 2: Berdampingan Utuh -->
+        <div class="flex items-center gap-2">
+          <input
+            v-model="searchQuery"
+            type="search"
+            placeholder="Cari paragraf..."
+            class="w-full border border-black/25 bg-white px-2.5 py-1 font-mono text-xs sm:w-52"
+          />
+        </div>
+      </div>
+
+      <div class="max-h-[68vh] divide-y divide-black/10 overflow-y-auto">
+        <div
+          v-if="displayItems.length === 0"
+          class="px-5 py-8 text-center font-mono text-xs uppercase tracking-wider text-black/50"
+        >
+          {{ diffFilter === 'modified' && !modifiedRows.length ? 'Belum ada paragraf yang direvisi.' : 'Tidak ada paragraf yang cocok dengan pencarian.' }}
+        </div>
+
+        <template v-for="item in displayItems" :key="item.key">
+          <button
+            v-if="item.kind === 'collapsed'"
+            type="button"
+            class="flex w-full items-center justify-between bg-[#F7F7F7] px-4 py-2 text-left font-mono text-[11px] tracking-wide text-black/60 hover:bg-[#F2F2F2]"
+            @click="toggleGroup(item.groupKey)"
+          >
+            <span>
+              <i class="fa-solid fa-ellipsis mr-2 opacity-60"></i>
+              {{ item.count }} paragraf tidak berubah (P{{ item.from }}–P{{ item.to }})
+            </span>
+            <span class="font-bold uppercase text-black/75">Tampilkan</span>
+          </button>
+
+          <button
+            v-else-if="item.kind === 'collapse'"
+            type="button"
+            class="flex w-full items-center justify-end bg-[#F7F7F7] px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-black/55 hover:bg-[#F2F2F2]"
+            @click="toggleGroup(item.groupKey)"
+          >
+            Sembunyikan P{{ item.from }}–P{{ item.to }}
+          </button>
+
+          <div
+            v-else
+            :id="`diff-para-${item.row.index}`"
+            :class="[
+              'grid grid-cols-[64px_1fr] gap-3 px-4 py-3 text-[14px] leading-7 transition-colors',
+              item.row.modified ? 'border-l-4 border-l-[#FF3000] bg-[#FFFDFC]' : '',
+            ]"
+          >
+            <div class="flex flex-col items-start gap-1 pt-0.5 font-mono text-[10px] uppercase tracking-wider">
+              <span class="font-bold text-black/55">P{{ String(item.row.index).padStart(2, '0') }}</span>
+              <span
+                v-if="item.row.modified"
+                class="bg-[#FF3000] px-1.5 py-0.5 text-[9px] font-bold text-white"
+              >
+                Revisi
+              </span>
+              <span v-else class="text-[9px] text-black/40">Tetap</span>
+            </div>
+            <div class="min-w-0 break-words">
+              <template v-for="(tok, idx) in item.row.tokens" :key="idx">
+                <del v-if="tok.type === 'del'" class="bg-red-100 px-0.5 text-red-800 line-through">{{ tok.text }}</del>
+                <ins v-else-if="tok.type === 'ins'" class="bg-emerald-100 px-0.5 font-medium text-emerald-900 no-underline">{{ tok.text }}</ins>
+                <span v-else>{{ tok.text }}</span>
+              </template>
+            </div>
+          </div>
+        </template>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 border-t border-black/15 bg-[#F2F2F2] px-4 py-2 font-mono text-[11px] text-black/60">
+        <span>Total {{ paragraphPairs.length }} paragraf · {{ modifiedRows.length }} direvisi · {{ unchangedCount }} tidak berubah</span>
+        <span class="flex items-center gap-3">
+          <span><del class="bg-red-100 px-1 text-red-800">dihapus</del></span>
+          <span><ins class="bg-emerald-100 px-1 text-emerald-900 no-underline">ditambahkan</ins></span>
+        </span>
+      </div>
+    </BaseCard>
+
     <div v-if="draft?.document && viewMode === 'side'" class="mt-6 grid gap-6 md:grid-cols-2">
       <BaseCard>
         <div class="border-b-2 border-black bg-[#F2F2F2] px-6 py-3">
@@ -234,7 +445,6 @@ onMounted(async () => {
       </BaseCard>
     </div>
 
-    <!-- Daftar Keputusan Perubahan (Diterima & Ditolak) -->
     <div v-if="appliedChanges.length > 0 || rejectedChanges.length > 0" class="mt-8">
       <h2 class="font-mono text-xs font-bold uppercase tracking-widest text-black/60">Rincian Keputusan Perubahan</h2>
       <div class="mt-3 space-y-2">

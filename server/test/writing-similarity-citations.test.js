@@ -226,3 +226,63 @@ test('Similarity engine detects near-duplicate internal paragraphs and merges co
   assert.equal(nearDup.paragraph_index, 3);
   assert.equal(docText.slice(nearDup.start_pos, nearDup.end_pos), p3);
 });
+
+test('Similarity and stats exclude structural headings, cover titles, and table/figure captions while keeping body prose', async () => {
+  const { isStructuralLine, computeStats } = await import('../src/services/stats.js');
+  assert.equal(isStructuralLine('Tabel 1.1 Perbandingan Metode Evaluasi Usability'), true);
+  assert.equal(isStructuralLine('Gambar 2.1 Alur Pengujian Pengguna Sistem'), true);
+  assert.equal(isStructuralLine('LAPORAN PROYEK AKHIR'), true);
+  assert.equal(isStructuralLine('BAB II TINJAUAN PUSTAKA'), true);
+  assert.equal(isStructuralLine('1.2 Rumusan Masalah'), true);
+  assert.equal(isStructuralLine('Tabel 1.1 menunjukkan bahwa skor pengujian meningkat signifikan pada iterasi kedua.'), false);
+
+  const docWithTitles = [
+    'LAPORAN PROYEK AKHIR',
+    'PERANCANGAN DAN EVALUASI USABILITY',
+    'Tabel 1.1 Perbandingan Metode Evaluasi Usability',
+    'Gambar 2.1 Alur Pengujian Pengguna Sistem',
+    '',
+    'Tabel 1.1 menunjukkan bahwa skor pengujian meningkat signifikan pada iterasi kedua dengan dua puluh responden.',
+    '',
+    'Tabel 1.1 Perbandingan Metode Evaluasi Usability',
+    'Gambar 2.1 Alur Pengujian Pengguna Sistem',
+    'PERANCANGAN DAN EVALUASI USABILITY',
+  ].join('\n');
+
+  const sim = analyzeSimilarity(docWithTitles);
+  assert.equal(sim.findings.length, 0, 'Repeated headings and table/figure captions must not be flagged as similarity');
+
+  const st = computeStats(docWithTitles);
+  const topWords = st.top_words.map((w) => w.word);
+  assert.ok(!topWords.includes('laporan'), 'Cover title words should not pollute prose top_words');
+});
+
+test('KBBI/EYD V spelling checker catches non-standard Indonesian words while protecting quotes, captions, URLs, and bibliography', async () => {
+  const { checkKbbiSpelling } = await import('../src/services/kbbiChecker.js');
+
+  const sample = [
+    'Tabel 1.1 Analisa Praktek Sistem',
+    'Analisa data dilakukan untuk meningkatkan efektifitas dan kwalitas sistim informasi di https://analisa.example.com/praktek.',
+    'Responden berkata "kami melakukan analisa praktek secara langsung" saat wawancara.',
+    '',
+    'Daftar Pustaka',
+    'Sari, R. (2024). Analisa Praktek Lapangan.',
+  ].join('\n');
+
+  const bibStart = sample.indexOf('Daftar Pustaka');
+  const hits = checkKbbiSpelling(sample, { language: 'id', bibliographyStart: bibStart });
+
+  const pairs = hits.map((h) => `${h.snippet}->${h.suggestion}`);
+  assert.deepEqual(pairs, [
+    'Analisa->Analisis',
+    'efektifitas->efektivitas',
+    'kwalitas->kualitas',
+    'sistim->sistem',
+  ]);
+  for (const h of hits) {
+    assert.equal(sample.slice(h.start_pos, h.end_pos), h.snippet);
+  }
+
+  // English documents must not trigger Indonesian KBBI rules.
+  assert.equal(checkKbbiSpelling('The survey results show clear trends.', { language: 'en' }).length, 0);
+});

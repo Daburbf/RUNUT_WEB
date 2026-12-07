@@ -74,22 +74,22 @@ function addLinkAnnotation(pdfDoc, page, rect, url) {
   }
 }
 
-export async function generateAnalysisReportPdf(report) {
+export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBuffer = null } = {}) {
   const doc = await PDFDocument.create();
   doc.setTitle(clean(`Document Analysis Report - ${report.document_info.title}`));
 
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
 
-  const pages = [];
+  const reportPages = [];
   let page = doc.addPage([PAGE_W, PAGE_H]);
-  pages.push(page);
+  reportPages.push(page);
   let y = PAGE_H - MARGIN;
 
   const ensureSpace = (needed) => {
     if (y - needed < BOTTOM) {
       page = doc.addPage([PAGE_W, PAGE_H]);
-      pages.push(page);
+      reportPages.push(page);
       y = PAGE_H - MARGIN;
     }
   };
@@ -127,7 +127,6 @@ export async function generateAnalysisReportPdf(report) {
     }
   };
 
-  // ---- 1. COVER PAGE ----
   y = PAGE_H - 130;
   page.drawRectangle({ x: MARGIN, y: y + 36, width: 48, height: 4, color: rgb(0.145, 0.388, 0.922) });
   page.drawText('DOCUMENT ANALYSIS REPORT', { x: MARGIN, y, size: 22, font: bold, color: rgb(0.07, 0.07, 0.07) });
@@ -158,12 +157,10 @@ export async function generateAnalysisReportPdf(report) {
     y -= 4;
   }
 
-  // Start Page 2 for detailed sections
   page = doc.addPage([PAGE_W, PAGE_H]);
-  pages.push(page);
+  reportPages.push(page);
   y = PAGE_H - MARGIN;
 
-  // ---- 2. ANALYSIS OVERVIEW ----
   drawHeading('1. Analysis Overview');
   drawKeyValueRows([
     ['AI-Style Writing Indicators', report.analysis_overview.ai_style_indicators_count],
@@ -174,7 +171,6 @@ export async function generateAnalysisReportPdf(report) {
     ['Writing Quality Issues', report.analysis_overview.writing_quality_issues_count],
   ]);
 
-  // ---- 3. SIMILARITY SUMMARY ----
   drawHeading('2. Similarity Summary');
   drawKeyValueRows([
     ['Textual Similarity (%)', report.similarity_overview.measurable ? `${report.similarity_overview.overall_similarity_percent}%` : 'Not calculated (no external corpus)'],
@@ -191,7 +187,6 @@ export async function generateAnalysisReportPdf(report) {
   drawParagraph(`Method: ${report.similarity_overview.calculation_method}`, { size: 8.5, color: rgb(0.3, 0.3, 0.3), lead: 12 });
   drawParagraph(`Scope: ${report.similarity_overview.scope_note}`, { size: 8.5, color: rgb(0.3, 0.3, 0.3), lead: 12 });
 
-  // ---- 4. AI-STYLE WRITING INDICATORS ----
   drawHeading('3. AI-Style Writing Indicator Overview');
   drawKeyValueRows([
     ['Flagged Passages', report.ai_indicator_overview.flagged_passages],
@@ -202,14 +197,32 @@ export async function generateAnalysisReportPdf(report) {
   ]);
   drawParagraph(`Important Notice: ${report.ai_indicator_overview.disclaimer}`, { size: 8.5, font: bold, color: rgb(0.145, 0.388, 0.922), lead: 12 });
 
-  // ---- 5. HIGHLIGHTED PASSAGE DETAILS ----
+  // Embed the full annotated original PDF template pages right after the opening summary
+  // so reviewers can inspect highlights directly in the original layout before the breakdown.
+  if (Buffer.isBuffer(annotatedOriginalPdfBuffer) && annotatedOriginalPdfBuffer.length > 0) {
+    try {
+      const origPdf = await PDFDocument.load(new Uint8Array(annotatedOriginalPdfBuffer), { ignoreEncryption: true });
+      const copied = await doc.copyPages(origPdf, origPdf.getPageIndices());
+      for (const p of copied) {
+        doc.addPage(p);
+      }
+      page = doc.addPage([PAGE_W, PAGE_H]);
+      reportPages.push(page);
+      y = PAGE_H - MARGIN;
+    } catch {
+      // Fall back to summary-only report if the source PDF cannot be merged.
+    }
+  }
+
   drawHeading(`4. Detailed Highlighted Passages (${report.findings.length})`);
   if (!report.findings.length) {
     drawParagraph('No flagged passages were identified in this analysis.', { size: 9.5 });
   }
   for (const f of report.findings) {
     const palette = COLOR_MAP[f.highlight_color] || COLOR_MAP.gray;
-    const origLines = wrapLines(f.original_text || '', regular, 9, CONTENT_W - 20);
+    const rawSnippet = String(f.original_text || '');
+    const boundedSnippet = rawSnippet.length > 1200 ? `${rawSnippet.slice(0, 1197)}...` : rawSnippet;
+    const origLines = wrapLines(boundedSnippet, regular, 9, CONTENT_W - 20).slice(0, 32);
     const boxH = Math.max(20, origLines.length * 12 + 10);
     ensureSpace(boxH + 62);
 
@@ -251,7 +264,6 @@ export async function generateAnalysisReportPdf(report) {
     y -= 6;
   }
 
-  // ---- 6. SOURCE COMPARISON ----
   drawHeading(`5. Comparison Sources (${report.sources_compared.length})`);
   if (!report.sources_compared.length) {
     drawParagraph('No external sources matched document passages.', { size: 9 });
@@ -267,7 +279,6 @@ export async function generateAnalysisReportPdf(report) {
     }
   }
 
-  // ---- 7. CITATION & BIBLIOGRAPHY REVIEW ----
   drawHeading('6. Citation Validation & Bibliography Review');
   drawKeyValueRows([
     ['Detected Citation Style', report.citation_and_bibliography.detected_style],
@@ -279,23 +290,23 @@ export async function generateAnalysisReportPdf(report) {
     ['Metadata Mismatches', report.citation_and_bibliography.metadata_mismatches.length],
   ]);
 
-  // ---- 8. WRITING QUALITY RECOMMENDATIONS ----
   drawHeading('7. Writing Quality Recommendations');
   drawKeyValueRows([
     ['Total Writing Findings', report.writing_quality_summary.total_issues],
     ['Applied / Rejected / Pending', `${report.writing_quality_summary.applied_count} / ${report.writing_quality_summary.rejected_count} / ${report.writing_quality_summary.pending_count}`],
   ]);
 
-  // ---- 9. METHODOLOGY & LIMITATIONS ----
   drawHeading('8. Analysis Methodology & Verification Limitations');
   for (const m of report.methodology) drawParagraph(`- ${m}`, { size: 8.5, lead: 12 });
   y -= 4;
   for (const l of report.limitations) drawParagraph(`- ${l}`, { size: 8.5, color: rgb(0.3, 0.3, 0.3), lead: 12 });
 
-  // Clean numeric page numbers ONLY (NO RUNUT watermark or promotional footer!)
-  const totalPages = pages.length;
-  for (let i = 0; i < totalPages; i++) {
-    pages[i].drawText(`${i + 1} / ${totalPages}`, {
+  // Number only generated report pages so embedded original template pages keep their own footers.
+  const totalPages = doc.getPageCount();
+  const allPages = doc.getPages();
+  for (let i = 0; i < allPages.length; i++) {
+    if (!reportPages.includes(allPages[i])) continue;
+    allPages[i].drawText(`${i + 1} / ${totalPages}`, {
       x: PAGE_W / 2 - 14,
       y: 26,
       size: 8,

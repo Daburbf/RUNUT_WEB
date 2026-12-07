@@ -24,6 +24,7 @@ import {
 } from '../services/prompts/writingEngine.js';
 import { analyzeSimilarity, fetchAccessibleExternalSources } from '../services/similarity.js';
 import { validateCitations } from '../services/citations.js';
+import { checkKbbiSpelling } from '../services/kbbiChecker.js';
 import { inspectDocx } from '../services/docxEditor.js';
 import { convertDocBufferToDocx } from '../services/docxToPdf.js';
 import { inspectPdf } from '../services/pdfEditor.js';
@@ -485,6 +486,18 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           }
           all.push({ ...issue, start_pos: start, end_pos: end });
         }
+      }
+
+      // Merge deterministic KBBI/EYD V spelling issues (zero AI cost) without duplicating overlapping AI spans.
+      const kbbiIssues = checkKbbiSpelling(text, {
+        language: docLanguage,
+        bibliographyStart: citationReport.bibliography_found ? citationReport.bibliography_start : -1,
+      });
+      for (const ki of kbbiIssues) {
+        const overlapsExisting = all.some((existing) => ki.start_pos < existing.end_pos && ki.end_pos > existing.start_pos);
+        if (overlapsExisting) continue;
+        if (text.slice(ki.start_pos, ki.end_pos) !== ki.snippet) continue;
+        all.push(ki);
       }
 
       const ranked = rankIssues(all, text).slice(0, AI_MAX_TOTAL_ISSUES);

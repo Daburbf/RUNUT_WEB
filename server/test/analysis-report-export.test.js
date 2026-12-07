@@ -220,3 +220,30 @@ test('Annotated Original Exports: adds color highlights to DOCX & PDF copies whi
   assert.equal(annPdfInfo.page_dimensions[0].height, 842);
   assert.ok(annPdfInfo.text.includes('Dalam era perkembangan teknologi'));
 });
+
+test('Analysis Report PDF embeds full annotated original PDF template and handles invalid PDF inputs gracefully', async () => {
+  const report = buildAnalysisReport(createSampleAnalyzedBundle());
+
+  const pdfDoc = await PDFDocument.create();
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const p = pdfDoc.addPage([595, 842]);
+  p.drawText('Dalam era perkembangan teknologi saat ini, analisis dokumen akademik.', { x: 56, y: 740, size: 11, font });
+  const origPdfBuf = Buffer.from(await pdfDoc.save({ useObjectStreams: false }));
+
+  const annPdf = await annotateOriginalPdf(origPdfBuf, report.findings);
+  assert.equal(annPdf.ok, true);
+
+  const baseBuf = await generateAnalysisReportPdf(report);
+  const mergedBuf = await generateAnalysisReportPdf(report, { annotatedOriginalPdfBuffer: annPdf.buffer });
+  const baseDoc = await PDFDocument.load(baseBuf);
+  const mergedDoc = await PDFDocument.load(mergedBuf);
+  assert.ok(mergedDoc.getPageCount() > baseDoc.getPageCount(), 'Merged report must embed original template pages');
+
+  // Corrupt or empty buffers must return clean errors / fallback without throwing.
+  const emptyRes = await annotateOriginalPdf(Buffer.alloc(0), report.findings);
+  assert.equal(emptyRes.ok, false);
+  const corruptRes = await annotateOriginalPdf(Buffer.from('not-a-pdf'), report.findings);
+  assert.equal(corruptRes.ok, false);
+  const fallbackBuf = await generateAnalysisReportPdf(report, { annotatedOriginalPdfBuffer: Buffer.from('corrupt-pdf') });
+  assert.ok(fallbackBuf.slice(0, 5).toString('latin1').startsWith('%PDF-'));
+});
