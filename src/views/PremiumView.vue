@@ -724,6 +724,7 @@ onBeforeUnmount(() => {
                 Invoice
               </button>
               <button
+                v-if="o.status !== 'paid' && o.status !== 'pending'"
                 type="button"
                 class="inline-flex h-[34px] w-[34px] shrink-0 items-center justify-center border-2 border-black/30 text-black/60 transition-colors hover:border-[#FF3000] hover:bg-[#FF3000] hover:text-white disabled:opacity-40"
                 :disabled="deletingOrderId === o.order_id"

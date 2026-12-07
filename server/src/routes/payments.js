@@ -123,9 +123,15 @@ export const cancelPayment = asyncHandler(async (req, res) => {
   res.json({ ok: true, cancelled: true, payment: publicPayment(updated) });
 });
 
-// DELETE /api/payments/:orderId - hapus satu riwayat pembayaran milik pengguna (tidak mengubah saldo token).
+// DELETE /api/payments/:orderId - hapus satu riwayat pembayaran milik pengguna (hanya status non-aktif; tidak mengubah saldo token).
 export const deletePayment = asyncHandler(async (req, res) => {
   const row = await ownedPayment(req.user.id, req.params.orderId);
+  if (row.status === 'paid') {
+    throw new HttpError(409, 'Riwayat pembayaran yang sudah lunas tidak dapat dihapus demi arsip faktur.', { code: 'PAYMENT_ALREADY_PAID' });
+  }
+  if (row.status === 'pending') {
+    throw new HttpError(409, 'Pembayaran yang masih menunggu tidak dapat dihapus. Batalkan pesanan terlebih dahulu.', { code: 'PAYMENT_STILL_PENDING' });
+  }
   await payments.deleteById(row.id, req.user.id);
   res.json({ ok: true, deleted: true, order_id: row.order_id });
 });

@@ -45,7 +45,7 @@ const aiConsent = computed({
 
 const words = computed(() => countWords(text.value))
 const chars = computed(() => (text.value || '').length)
-const tokenCost = computed(() => (words.value > 0 ? calculateTokenCost(words.value) : 0))
+const tokenCost = computed(() => (words.value >= MIN_ANALYSIS_WORDS ? calculateTokenCost(words.value) : 0))
 const balance = computed(() => Math.max(0, Number(auth.user?.token_balance) || 0))
 const balanceAfter = computed(() => balance.value - tokenCost.value)
 const isInsufficient = computed(() => words.value >= MIN_ANALYSIS_WORDS && tokenCost.value > balance.value)

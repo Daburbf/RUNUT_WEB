@@ -59,10 +59,10 @@ export function estimateTextAnalysis(rawText, currentBalance = 0) {
   const text = String(rawText || '').replace(/\r\n/g, '\n');
   const wordCount = countWords(text);
   const charCount = text.length;
-  const tokenCost = wordCount > 0 ? calculateTokenCost(wordCount) : 0;
-  const balance = Math.max(0, Number(currentBalance) || 0);
   const tooShort = wordCount < MIN_ANALYSIS_WORDS;
   const tooLarge = charCount > AI_MAX_CHARS;
+  const tokenCost = tooShort ? 0 : calculateTokenCost(wordCount);
+  const balance = Math.max(0, Number(currentBalance) || 0);
   const sufficientBalance = balance >= tokenCost;
 
   return {

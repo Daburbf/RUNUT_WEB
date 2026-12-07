@@ -1,5 +1,5 @@
 import { documents, refreshTokens, downloadTransactions } from '../repositories/index.js';
-import { deleteOriginalUpload } from './fileStore.js';
+import { deleteOriginalUploadPersistent } from './fileStore.js';
 
 // Retensi SRS (FR-11): dokumen kedaluwarsa 30 hari setelah analisis terakhir
 // kecuali dihapus lebih awal oleh pengguna, sekaligus pembersihan refresh token
@@ -8,7 +8,7 @@ export async function cleanupExpiredDocuments() {
   const deletedIds = await documents.deleteExpired();
   const ids = Array.isArray(deletedIds) ? deletedIds : [];
   for (const id of ids) {
-    deleteOriginalUpload(id);
+    await deleteOriginalUploadPersistent(id);
   }
   const expiredTokens = typeof refreshTokens.deleteExpired === 'function'
     ? await refreshTokens.deleteExpired()
