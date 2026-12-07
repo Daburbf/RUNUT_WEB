@@ -777,13 +777,6 @@ async function copyRevised() {
             <strong class="ml-1 font-black tabular-nums text-[#FF3000]">{{ appliedIssues.length }}</strong>
           </span>
           <span
-            v-if="manualReviewCount > 0"
-            class="inline-flex items-center gap-1 border border-amber-600/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-700"
-            title="Saran bertanda Cek Manual perlu ditinjau agar tidak mengubah makna asli"
-          >
-            <i class="fa-solid fa-triangle-exclamation"></i>{{ manualReviewCount }} Cek Manual
-          </span>
-          <span
             v-if="preservation?.has_original_file"
             class="inline-flex items-center gap-1 border border-emerald-700/40 bg-emerald-600/10 px-2 py-0.5 text-[10px] font-bold text-emerald-700"
             title="Berkas asli tersedia untuk menjaga tata letak saat ekspor dokumen revisi"
