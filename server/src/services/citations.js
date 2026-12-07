@@ -4,14 +4,17 @@
 // external verification (Crossref, OpenAlex, Unpaywall, Semantic Scholar, DOAJ)
 // separating bibliographic metadata verification from full-text accessibility.
 import { resolveAcademicSourceByDoi, SOURCE_STATUS } from './academicSources.js';
+import { fetchAndExtractSource } from './sourceFetcher.js';
 
 const BIB_HEADING_RE = /^(?:\s*)(daftar pustaka|referensi|kepustakaan|references|bibliography|works cited)\s*:?\s*$/im;
 const DOI_RE = /\b(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)\b/gi;
 const URL_RE = /https?:\/\/[^\s)>\]]+/gi;
 const YEAR_RE = /\b(19\d{2}|20[0-2]\d)[a-z]?\b/;
 
-const APA_HARVARD_PAREN_RE = /\(([A-ZÀ-Þ][\p{L}'-]+(?:\s+(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'-]+|\s+et\s+al\.?)?),\s*((?:19|20)\d{2}[a-z]?)(?:,\s*(?:p\.|pp\.|hlm\.)\s*\d+(?:-\d+)?)?\)/gu;
-const APA_NARRATIVE_RE = /\b([A-ZÀ-Þ][\p{L}'-]+(?:\s+(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'-]+|\s+et\s+al\.?)?)\s+\(((?:19|20)\d{2}[a-z]?)\)/gu;
+const PAREN_GROUP_RE = /\(([^()]{3,160})\)/g;
+const PAREN_CITE_ITEM_RE = /^\s*([A-ZÀ-Þ0-9][\p{L}\p{N}.'’\- ]{1,55}?)(?:\s+(?:(?:et\.?\s*al\.?|dkk\.?)|(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+))?(?:,?\s*((?:19|20)\d{2}[a-z]?)(?:,\s*(?:p\.|pp\.|hlm\.)\s*\d+(?:[-–]\d+)?)?)?\s*$/u;
+const PAREN_ETAL_NO_YEAR_RE = /^\s*([A-ZÀ-Þ][\p{L}'’-]+(?:\s+[A-ZÀ-Þ][\p{L}'’-]+)?)\s*,?\s*(?:et\.?\s*al\.?|dkk\.?)\s*$/u;
+const APA_NARRATIVE_RE = /\b([A-ZÀ-Þ][\p{L}'’-]+(?:\s+(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+|\s*,?\s*(?:et\.?\s*al\.?|dkk\.?))?)\s+\(((?:19|20)\d{2}[a-z]?)\)/gu;
 const IEEE_CITE_RE = /\[(\d+(?:\s*[-–,]\s*\d+)*)\]/g;
 
 export function findBibliographySection(text) {
@@ -45,9 +48,56 @@ export function detectCitationStyle(inTextMatches, bibEntries) {
   return 'unknown';
 }
 
+function looksLikeNewBibEntryStart(line) {
+  const trimmed = line.trim();
+  if (/^\[\d+\]\s*/.test(trimmed)) return true;
+  if (/^\d+\.\s+[A-ZÀ-Þ]/u.test(trimmed)) return true;
+  if (/^[A-ZÀ-Þ][\p{L}'’-]+,\s*[A-ZÀ-Þ]\./u.test(trimmed)) return true;
+  if (YEAR_RE.test(trimmed) && /^[A-ZÀ-Þ]/u.test(trimmed)) return true;
+  return false;
+}
+
+function isContinuationBibLine(line, prevEntry) {
+  if (!prevEntry) return false;
+  const trimmed = line.trim();
+  if (/^(?:https?:\/\/|www\.|doi\s*:|available|retrieved|diakses|tersedia|in\s*:|vol\.|no\.|pp\.|hlm\.|hal\.|p\.\s*\d)/i.test(trimmed)) {
+    return true;
+  }
+  if (/^[a-z0-9(]/.test(trimmed) && !/^\[\d+\]/.test(trimmed) && !/^\d+\.\s+[A-ZÀ-Þ]/u.test(trimmed)) {
+    return true;
+  }
+  // A wrapped journal/publisher/venue line has no year and does not start with a new author/number pattern.
+  if (!looksLikeNewBibEntryStart(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function mergeWrappedBibLines(bibBody) {
+  const rawLines = String(bibBody || '').split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const merged = [];
+  for (const line of rawLines) {
+    if (merged.length > 0 && isContinuationBibLine(line, merged[merged.length - 1])) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]} ${line}`.replace(/\s+/g, ' ').trim();
+    } else {
+      merged.push(line);
+    }
+  }
+  return merged;
+}
+
+function extractBibAuthorTokens(raw) {
+  const cleaned = String(raw || '').replace(/^\[\d+\]\s*/, '').replace(/^\d+\.\s+/, '');
+  const yearIdx = cleaned.search(/\(\s*(?:19|20)\d{2}[a-z]?\s*\)/);
+  const authorSpan = yearIdx > 2 ? cleaned.slice(0, yearIdx) : cleaned.slice(0, Math.min(80, cleaned.length));
+  const tokens = (authorSpan.toLowerCase().match(/[\p{L}\p{N}'’-]{2,}/gu) || [])
+    .filter((t) => !['et', 'al', 'dkk', 'and', 'dan', 'the', 'of', 'in', 'di'].includes(t));
+  return Array.from(new Set(tokens));
+}
+
 function parseBibliographyEntries(bibBody) {
   if (!bibBody || !bibBody.trim()) return [];
-  const lines = bibBody.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const lines = mergeWrappedBibLines(bibBody);
   const entries = [];
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
@@ -59,18 +109,20 @@ function parseBibliographyEntries(bibBody) {
     const volIssueMatch = raw.match(/\b(\d+)\s*\((\d+)\)/);
     const pagesMatch = raw.match(/\b(\d+\s*[-–]\s*\d+)\b/);
 
-    const cleanedForAuthor = raw.replace(/^\[\d+\]\s*/, '');
-    const surnameMatch = cleanedForAuthor.match(/^([A-ZÀ-Þ][\p{L}'-]+)/u);
+    const cleanedForAuthor = raw.replace(/^\[\d+\]\s*/, '').replace(/^\d+\.\s+/, '');
+    const surnameMatch = cleanedForAuthor.match(/^([A-ZÀ-Þ][\p{L}'’-]+)/u);
+    const authorTokens = extractBibAuthorTokens(raw);
 
     const missingFields = [];
-    if (!surnameMatch) missingFields.push('author');
+    if (!surnameMatch && authorTokens.length === 0) missingFields.push('author');
     if (!yearMatch) missingFields.push('year');
     if (raw.length < 30) missingFields.push('title_or_venue');
 
     entries.push({
-      index: i + 1,
+      index: entries.length + 1,
       ieee_number: ieeeNumMatch ? Number(ieeeNumMatch[1]) : null,
-      author_key: surnameMatch ? surnameMatch[1].toLowerCase() : null,
+      author_key: surnameMatch ? surnameMatch[1].toLowerCase() : (authorTokens[0] || null),
+      author_tokens: authorTokens,
       year: yearMatch ? yearMatch[1] : null,
       volume: volIssueMatch ? volIssueMatch[1] : null,
       issue: volIssueMatch ? volIssueMatch[2] : null,
@@ -87,28 +139,68 @@ function parseBibliographyEntries(bibBody) {
 
 function extractInTextCitations(bodyText) {
   const citations = [];
-  for (const m of bodyText.matchAll(APA_HARVARD_PAREN_RE)) {
-    const authorPart = m[1].trim();
-    const surname = authorPart.split(/[\s,&]/)[0].toLowerCase();
-    citations.push({
-      format: 'author_year',
-      raw: m[0],
-      author_key: surname,
-      year: m[2],
-      position: m.index,
-    });
+  const seenPos = new Set();
+
+  for (const m of bodyText.matchAll(PAREN_GROUP_RE)) {
+    const inner = m[1];
+    const parts = inner.split(/\s*;\s*/);
+    for (const part of parts) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+
+      const etalNoYear = trimmed.match(PAREN_ETAL_NO_YEAR_RE);
+      if (etalNoYear) {
+        const surname = etalNoYear[1].trim().split(/[\s,&]/)[0].toLowerCase();
+        const key = `${m.index}:${surname}:`;
+        if (!seenPos.has(key)) {
+          seenPos.add(key);
+          citations.push({
+            format: 'author_year',
+            raw: `(${trimmed})`,
+            author_key: surname,
+            year: null,
+            position: m.index,
+          });
+        }
+        continue;
+      }
+
+      const itemMatch = trimmed.match(PAREN_CITE_ITEM_RE);
+      if (itemMatch && itemMatch[2]) {
+        const authorPart = itemMatch[1].trim();
+        const surname = authorPart.split(/[\s,&]/)[0].toLowerCase();
+        if (surname.length < 2) continue;
+        const key = `${m.index}:${surname}:${itemMatch[2]}`;
+        if (!seenPos.has(key)) {
+          seenPos.add(key);
+          citations.push({
+            format: 'author_year',
+            raw: parts.length > 1 ? `(${trimmed})` : m[0],
+            author_key: surname,
+            year: itemMatch[2],
+            position: m.index,
+          });
+        }
+      }
+    }
   }
+
   for (const m of bodyText.matchAll(APA_NARRATIVE_RE)) {
     const authorPart = m[1].trim();
     const surname = authorPart.split(/[\s,&]/)[0].toLowerCase();
-    citations.push({
-      format: 'author_year',
-      raw: m[0],
-      author_key: surname,
-      year: m[2],
-      position: m.index,
-    });
+    const key = `${m.index}:${surname}:${m[2]}`;
+    if (!seenPos.has(key)) {
+      seenPos.add(key);
+      citations.push({
+        format: 'author_year',
+        raw: m[0],
+        author_key: surname,
+        year: m[2],
+        position: m.index,
+      });
+    }
   }
+
   for (const m of bodyText.matchAll(IEEE_CITE_RE)) {
     const nums = [];
     for (const part of m[1].split(',')) {
@@ -493,6 +585,12 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
 
   const matchedBibIndices = new Set();
 
+  const entryMatchesAuthor = (entry, authorKey) => {
+    if (!authorKey) return false;
+    if (entry.author_key === authorKey) return true;
+    return Array.isArray(entry.author_tokens) && entry.author_tokens.includes(authorKey);
+  };
+
   for (const cite of inText) {
     if (cite.format === 'ieee') {
       for (const num of cite.numbers) {
@@ -505,13 +603,13 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
       }
     } else if (cite.format === 'author_year') {
       const exactMatches = bibEntries.filter((e) =>
-        e.author_key === cite.author_key && (!cite.year || !e.year || e.year === cite.year),
+        entryMatchesAuthor(e, cite.author_key) && (!cite.year || !e.year || e.year === cite.year),
       );
       if (exactMatches.length > 0) {
         for (const m of exactMatches) matchedBibIndices.add(m.index);
       } else if (bib.found) {
         // Check if author exists with a DIFFERENT year -> year mismatch!
-        const sameAuthorDiffYear = bibEntries.find((e) => e.author_key === cite.author_key && e.year && cite.year && e.year !== cite.year);
+        const sameAuthorDiffYear = bibEntries.find((e) => entryMatchesAuthor(e, cite.author_key) && e.year && cite.year && e.year !== cite.year);
         if (sameAuthorDiffYear) {
           matchedBibIndices.add(sameAuthorDiffYear.index);
           metadataMismatches.push({
@@ -636,6 +734,42 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
           matched_url: lookup.candidate.url || null,
           source_provider: lookup.source,
         };
+      } else if (entry.urls.length > 0) {
+        // Validate the actual URL from the bibliography entry to confirm the journal/source exists online.
+        const targetUrl = entry.urls[0];
+        const fetched = await fetchAndExtractSource(targetUrl, { fetchImpl, timeoutMs });
+        if (fetched.ok) {
+          const pageText = `${fetched.title || ''} ${fetched.text || ''}`.toLowerCase();
+          const entryWords = entry.raw.toLowerCase().replace(URL_RE, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 4);
+          const overlap = entryWords.filter((w) => pageText.includes(w)).length;
+          const strongMatch = entryWords.length >= 2 && overlap >= 2;
+          entryVerification = {
+            ...entryVerification,
+            verification_status: strongMatch ? 'verified' : 'partially_verified',
+            verification_note: strongMatch
+              ? 'Tautan sumber aktif dan isi halaman cocok dengan entri daftar pustaka.'
+              : 'Tautan sumber aktif dan dapat diakses, namun kecocokan metadata perlu ditinjau singkat.',
+            matched_title: fetched.title || null,
+            matched_url: fetched.url || targetUrl,
+            source_provider: 'url_check',
+          };
+        } else if (fetched.accessibility_status === 'Paywalled') {
+          entryVerification = {
+            ...entryVerification,
+            verification_status: 'partially_verified',
+            verification_note: 'Tautan sumber aktif (berbayar/paywalled); artikel/jurnal terkonfirmasi tersedia.',
+            matched_url: targetUrl,
+            source_provider: 'url_check',
+          };
+        } else {
+          entryVerification = {
+            ...entryVerification,
+            verification_status: 'not_found',
+            verification_note: 'Tautan pada daftar pustaka tidak dapat diakses atau tidak ditemukan di basis data ilmiah.',
+            matched_url: targetUrl,
+            source_provider: 'url_check',
+          };
+        }
       } else if (!lookup.unavailable) {
         entryVerification = {
           ...entryVerification,

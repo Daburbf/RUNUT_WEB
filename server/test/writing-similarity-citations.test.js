@@ -342,3 +342,46 @@ test('Citation engine verifies non-DOI bibliography entries online and reports f
   assert.equal(unusedEntry.verification_status, 'not_found');
   assert.match(unusedEntry.usage_note, /tidak ditemukan dikutip/i);
 });
+
+test('Citation engine merges wrapped PDF bibliography lines, matches (Juan et.al) / dkk. / multi-citations, and verifies entry URLs', async () => {
+  const { validateCitations } = await import('../src/services/citations.js');
+
+  const docText = [
+    'Pendekatan user-centered design meningkatkan efektivitas antarmuka (Juan et.al).',
+    'Temuan ini sejalan dengan penelitian sebelumnya (Sari dkk., 2022; Wijaya, 2023).',
+    '',
+    'Daftar Pustaka',
+    'Juan, R., & Pratama, D. (2024). User-Centered Design pada Aplikasi Akademik.',
+    'Jurnal Interaksi Manusia Komputer, Vol. 8, No. 2.',
+    'https://journal.example.org/articles/ucd-akademik',
+    'Sari, L., dkk. (2022). Evaluasi Antarmuka Web Mahasiswa. Jurnal Teknologi.',
+    'Wijaya, A. (2023). Sistem Informasi Berbasis Usability. Penerbit Nusantara.',
+  ].join('\n');
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('journal.example.org/articles/ucd-akademik')) {
+      const html = '<html><head><title>User-Centered Design pada Aplikasi Akademik</title></head><body><p>Artikel oleh Juan dan Pratama membahas User-Centered Design pada Aplikasi Akademik secara komprehensif.</p></body></html>';
+      return {
+        ok: true,
+        status: 200,
+        url: u,
+        headers: new Headers({ 'content-type': 'text/html' }),
+        text: async () => html,
+        arrayBuffer: async () => Buffer.from(html, 'utf8'),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ message: { items: [] }, results: [] }) };
+  };
+
+  const report = await validateCitations(docText, { verifyExternal: true, fetchImpl: mockFetch });
+  assert.equal(report.bibliography_count, 3, 'Wrapped 3-line entry must be merged into 1 bibliography entry');
+  assert.equal(report.unused_references.length, 0, 'All 3 cited entries including (Juan et.al) and (Sari dkk., 2022; Wijaya, 2023) must match');
+  assert.equal(report.missing_references.length, 0);
+
+  const juanEntry = report.bibliography_verification.find((b) => b.entry.startsWith('Juan'));
+  assert.ok(juanEntry);
+  assert.equal(juanEntry.cited_in_text, true);
+  assert.equal(juanEntry.verification_status, 'verified');
+  assert.equal(juanEntry.source_provider, 'url_check');
+});
