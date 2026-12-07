@@ -78,9 +78,13 @@ export function isStructuralLine(line) {
   return false;
 }
 
+const URL_OR_DOMAIN_RE = /(?:https?:\/\/\S+|www\.\S+|\b[\w-]+\.(?:com|org|net|id|io|edu|gov|ac\.id|co\.id)(?:\/\S*)?|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b)/gi;
+
 export function stripStructuralLines(text) {
   const lines = String(text || '').split('\n');
-  const kept = lines.filter((line) => !isStructuralLine(line));
+  const kept = lines
+    .filter((line) => !isStructuralLine(line))
+    .map((line) => line.replace(URL_OR_DOMAIN_RE, ' '));
   return kept.join('\n');
 }
 
@@ -117,7 +121,7 @@ function wordFreq(text) {
   const freq = new Map();
   for (const m of text.toLowerCase().matchAll(WORD_RE)) {
     const w = m[0];
-    if (w.length <= 2) continue;
+    if (w.length <= 2 || /^\d+$/.test(w)) continue;
     freq.set(w, (freq.get(w) || 0) + 1);
   }
   return [...freq.entries()]
@@ -125,14 +129,16 @@ function wordFreq(text) {
     .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word));
 }
 
-// Frekuensi frasa (2-3 kata) yang benar-benar berulang. Frasa yang seluruh
-// katanya kata umum dilewati karena pengulangannya wajar.
+// Frekuensi frasa (2-3 kata) yang benar-benar berulang, melewati kata umum,
+// angka murni (mis. "1 5", "5 00"), dan akronim 2 huruf (mis. "ui ux").
 function phraseFreq(text, n) {
   const words = [...text.toLowerCase().matchAll(WORD_RE)].map((m) => m[0]);
   const freq = new Map();
   for (let i = 0; i + n <= words.length; i++) {
     const gram = words.slice(i, i + n);
     if (gram.every((w) => COMMON_WORDS.has(w))) continue;
+    if (gram.some((w) => /^\d+$/.test(w))) continue;
+    if (gram.every((w) => w.length <= 2)) continue;
     const key = gram.join(' ');
     freq.set(key, (freq.get(key) || 0) + 1);
   }
@@ -148,6 +154,7 @@ function repeatedOpenings(sentences, size = 3) {
   for (const s of sentences) {
     const words = (s.text.toLowerCase().match(WORD_RE) || []).slice(0, size);
     if (words.length < size) continue;
+    if (words.some((w) => /^\d+$/.test(w)) || words[0] === 'com' || words[0] === 'http' || words[0] === 'https' || words[0] === 'www') continue;
     const key = words.join(' ');
     freq.set(key, (freq.get(key) || 0) + 1);
   }

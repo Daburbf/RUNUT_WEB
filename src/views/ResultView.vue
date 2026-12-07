@@ -104,17 +104,16 @@ function signalColor(metricKey, pct) {
 
 function passagesForMetric(metricKey) {
   if (metricKey === 'similarity') {
-    const out = []
-    for (const p of (stats.value.top_phrases || []).slice(0, 3)) {
-      out.push(`Frasa "${p.phrase}" (${p.count}x)`)
-    }
-    for (const o of (stats.value.repeated_openings || []).slice(0, 2)) {
-      out.push(`Pembuka "${o.opening}" (${o.count}x)`)
-    }
-    for (const w of (stats.value.top_words || []).filter((x) => !x.common && x.count > 2).slice(0, 3)) {
-      out.push(`Kata "${w.word}" (${w.count}x)`)
-    }
-    return out.slice(0, 5)
+    const findings = similarityReport.value?.findings || []
+    return findings
+      .filter((f) => f && f.category !== 'direct_quotation' && f.category !== 'properly_cited' && f.similarity_method !== 'exact_phrase_matching')
+      .slice(0, 4)
+      .map((f) => {
+        const snippet = String(f.original_passage || '').replace(/\s+/g, ' ').trim()
+        const clipped = snippet.length > 100 ? `${snippet.slice(0, 97)}...` : snippet
+        return f.source_title ? `"${clipped}" (${f.source_title})` : `"${clipped}"`
+      })
+      .filter(Boolean)
   }
   return issues.value
     .filter((i) => ['sentence_pattern', 'uniform_structure', 'transition', 'repetition'].includes(i.category))
