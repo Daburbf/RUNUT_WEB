@@ -877,10 +877,10 @@ async function copyRevised() {
             </div>
 
             <!-- LAPORAN ORISINALITAS, SITASI, & PRESERVASI DOKUMEN -->
-            <div class="mt-4 grid gap-4 lg:grid-cols-3">
+            <div class="mt-4 grid gap-4 lg:grid-cols-2">
               <!-- Orisinalitas & Kemiripan -->
               <div v-if="similarityReport" class="border-2 border-black p-4">
-                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Orisinalitas & Kemiripan</p>
+                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Orisinalitas &amp; Kemiripan</p>
                 <p class="mt-2 text-xs leading-relaxed text-black/65">{{ similarityReport.scope_note }}</p>
                 <dl class="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase">
                   <div class="border border-black/15 bg-[#F8F8F8] p-2">
@@ -900,51 +900,84 @@ async function copyRevised() {
                     <dd class="mt-0.5 text-sm font-black">{{ similarityReport.summary?.direct_quotations ?? 0 }}</dd>
                   </div>
                 </dl>
-                <ul v-if="similarityReport.findings?.length" class="mt-3 max-h-40 space-y-2 overflow-y-auto border-t border-black/10 pt-2 text-xs">
-                  <li v-for="(f, idx) in similarityReport.findings.slice(0, 5)" :key="idx" class="border-l-2 border-black pl-2">
+                <ul
+                  v-if="(similarityReport.findings || []).filter((f) => f.category !== 'repeated_phrase' && !String(f.source_info || '').includes('Internal document')).length"
+                  class="mt-3 max-h-40 space-y-2 overflow-y-auto border-t border-black/10 pt-2 text-xs"
+                >
+                  <li
+                    v-for="(f, idx) in (similarityReport.findings || []).filter((f) => f.category !== 'repeated_phrase' && !String(f.source_info || '').includes('Internal document')).slice(0, 5)"
+                    :key="idx"
+                    class="border-l-2 border-black pl-2"
+                  >
                     <p class="font-mono text-[10px] font-bold uppercase text-black/60">{{ f.category }} · {{ f.source_info }}</p>
                     <p class="mt-0.5 text-black/85">{{ f.explanation }}</p>
                   </li>
                 </ul>
               </div>
 
-              <!-- Validasi Sitasi & Daftar Pustaka -->
-              <div v-if="citationReport" class="border-2 border-black p-4">
+              <!-- Status Preservasi Dokumen -->
+              <div class="border-2 border-black p-4">
+                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Preservasi Dokumen</p>
+                <p v-if="preservation" class="mt-2 text-xs leading-relaxed text-black/70">{{ preservation.note }}</p>
+                <ul v-if="preservation?.checks" class="mt-3 space-y-1.5 font-mono text-[10px] uppercase">
+                  <li v-for="(ok, key) in preservation.checks" :key="key" class="flex items-center justify-between border-b border-black/10 pb-1">
+                    <span class="text-black/70">{{ key.replace(/_/g, ' ') }}</span>
+                    <span :class="ok ? 'font-bold text-green-700' : 'font-bold text-[#FF3000]'">
+                      {{ ok ? 'TERVERIFIKASI' : 'TIDAK DIKONFIRMASI' }}
+                    </span>
+                  </li>
+                </ul>
+                <p v-else class="mt-2 text-xs text-black/50">
+                  Unggah berkas .DOCX asli untuk preservasi tata letak, font, tabel, gambar, dan header/footer secara utuh.
+                </p>
+                <div v-if="ocrReport?.ocr_applied" class="mt-3 border-t border-black/15 pt-2.5 text-xs">
+                  <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/70">
+                    OCR PDF Pindai ({{ ocrReport.language }}) · Keyakinan {{ ocrReport.average_confidence }}%
+                  </p>
+                  <p v-if="ocrReport.needs_user_verification" class="mt-1 text-[#FF3000]">
+                    <i class="fa-solid fa-triangle-exclamation mr-1"></i>
+                    {{ ocrReport.uncertain_segments?.length || 0 }} baris hasil OCR memiliki keyakinan rendah — periksa angka, nama, dan istilah teknis secara manual.
+                  </p>
+                </div>
+              </div>
+
+              <!-- Validasi Sitasi & Daftar Pustaka (lebar penuh agar lega dan mudah dibaca) -->
+              <div v-if="citationReport" class="border-2 border-black p-5 lg:col-span-2">
                 <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Sitasi &amp; Daftar Pustaka</p>
-                <dl class="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase">
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                <dl class="mt-3 grid grid-cols-2 gap-3 font-mono text-[10px] uppercase sm:grid-cols-5">
+                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Gaya Terdeteksi</dt>
                     <dd class="mt-0.5 text-sm font-black">{{ citationReport.detected_style }}</dd>
                   </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Sitasi / Pustaka</dt>
                     <dd class="mt-0.5 text-sm font-black">{{ citationReport.in_text_count }} / {{ citationReport.bibliography_count }}</dd>
                   </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Terverifikasi Daring</dt>
                     <dd class="mt-0.5 text-sm font-black text-emerald-700">{{ citationReport.verified_count ?? 0 }}</dd>
                   </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Pustaka Hilang</dt>
                     <dd class="mt-0.5 text-sm font-black text-[#FF3000]">{{ citationReport.missing_references?.length ?? 0 }}</dd>
                   </div>
-                  <div class="col-span-2 border border-black/15 bg-[#F8F8F8] p-2">
-                    <dt class="text-black/50">Tidak Dikutip dalam Naskah / Duplikat</dt>
+                  <div class="col-span-2 border border-black/15 bg-[#F8F8F8] p-2.5 sm:col-span-1">
+                    <dt class="text-black/50">Tidak Dikutip / Duplikat</dt>
                     <dd class="mt-0.5 text-sm font-black">
-                      {{ citationReport.unused_references?.length ?? 0 }} tidak dikutip · {{ citationReport.duplicate_references?.length ?? 0 }} duplikat
+                      {{ citationReport.unused_references?.length ?? 0 }} / {{ citationReport.duplicate_references?.length ?? 0 }}
                     </dd>
                   </div>
                 </dl>
 
-                <div v-if="citationReport.bibliography_verification?.length" class="mt-3 border-t border-black/15 pt-2.5">
+                <div v-if="citationReport.bibliography_verification?.length" class="mt-4 border-t border-black/15 pt-3">
                   <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/60">
                     Daftar Pustaka &amp; Status Verifikasi ({{ citationReport.bibliography_verification.length }})
                   </p>
-                  <ul class="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1 text-xs">
+                  <ul class="mt-2.5 grid max-h-72 gap-2.5 overflow-y-auto pr-1 text-xs md:grid-cols-2">
                     <li
                       v-for="refItem in citationReport.bibliography_verification"
                       :key="refItem.index"
-                      class="border border-black/15 bg-[#F8F8F8] p-2.5"
+                      class="border border-black/15 bg-[#F8F8F8] p-3"
                     >
                       <div class="flex flex-wrap items-center gap-1.5 font-mono text-[9px] font-bold uppercase">
                         <span class="text-black/50">#{{ refItem.index }}</span>
@@ -977,11 +1010,11 @@ async function copyRevised() {
                           {{ refItem.cited_in_text ? 'Dikutip di Naskah' : 'Tidak Dikutip' }}
                         </span>
                       </div>
-                      <p class="mt-1 leading-snug text-black/85">{{ refItem.entry }}</p>
+                      <p class="mt-1.5 leading-relaxed text-black/85">{{ refItem.entry }}</p>
                       <p v-if="!refItem.cited_in_text" class="mt-1 text-[11px] text-amber-950">
                         {{ refItem.usage_note }}
                       </p>
-                      <p class="mt-0.5 text-[11px] text-black/60">
+                      <p class="mt-1 text-[11px] text-black/60">
                         {{ refItem.verification_note }}
                         <a
                           v-if="refItem.matched_url"
@@ -995,44 +1028,6 @@ async function copyRevised() {
                       </p>
                     </li>
                   </ul>
-                </div>
-
-                <ul v-else-if="citationReport.unused_references?.length" class="mt-3 max-h-40 space-y-1.5 overflow-y-auto border-t border-black/15 pt-2 text-xs">
-                  <li v-for="u in citationReport.unused_references" :key="u.index" class="border-l-2 border-amber-700 pl-2">
-                    <p class="font-mono text-[10px] font-bold uppercase text-amber-950">Tidak dikutip dalam sitasi (#{{ u.index }})</p>
-                    <p class="text-black/80">{{ u.entry }}</p>
-                  </li>
-                </ul>
-
-                <p class="mt-2.5 text-xs text-black/65">
-                  <i class="fa-solid fa-shield-halved mr-1 text-black"></i>
-                  Bagian Daftar Pustaka dilindungi dari penulisan ulang otomatis.
-                </p>
-              </div>
-
-              <!-- Status Preservasi Dokumen -->
-              <div class="border-2 border-black p-4">
-                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Preservasi Dokumen</p>
-                <p v-if="preservation" class="mt-2 text-xs leading-relaxed text-black/70">{{ preservation.note }}</p>
-                <ul v-if="preservation?.checks" class="mt-3 space-y-1.5 font-mono text-[10px] uppercase">
-                  <li v-for="(ok, key) in preservation.checks" :key="key" class="flex items-center justify-between border-b border-black/10 pb-1">
-                    <span class="text-black/70">{{ key.replace(/_/g, ' ') }}</span>
-                    <span :class="ok ? 'font-bold text-green-700' : 'font-bold text-[#FF3000]'">
-                      {{ ok ? 'TERVERIFIKASI' : 'TIDAK DIKONFIRMASI' }}
-                    </span>
-                  </li>
-                </ul>
-                <p v-else class="mt-2 text-xs text-black/50">
-                  Unggah berkas .DOCX asli untuk preservasi tata letak, font, tabel, gambar, dan header/footer secara utuh.
-                </p>
-                <div v-if="ocrReport?.ocr_applied" class="mt-3 border-t border-black/15 pt-2.5 text-xs">
-                  <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/70">
-                    OCR PDF Pindai ({{ ocrReport.language }}) · Keyakinan {{ ocrReport.average_confidence }}%
-                  </p>
-                  <p v-if="ocrReport.needs_user_verification" class="mt-1 text-[#FF3000]">
-                    <i class="fa-solid fa-triangle-exclamation mr-1"></i>
-                    {{ ocrReport.uncertain_segments?.length || 0 }} baris hasil OCR memiliki keyakinan rendah — periksa angka, nama, dan istilah teknis secara manual.
-                  </p>
                 </div>
               </div>
             </div>

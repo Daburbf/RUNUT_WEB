@@ -625,6 +625,33 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
     }
   }
 
+  // Also match bibliography entries whose primary author surname or organization acronym
+  // is explicitly mentioned in the body text (e.g. "menurut Farzandipour", "(juan et al)", "W3C").
+  const GENERIC_NON_AUTHOR = new Set([
+    'jurnal', 'journal', 'artikel', 'article', 'prosiding', 'proceedings', 'buku', 'book',
+    'laporan', 'report', 'skripsi', 'tesis', 'disertasi', 'penelitian', 'analisis', 'sistem',
+    'metode', 'hasil', 'pendahuluan', 'kesimpulan', 'daftar', 'pustaka', 'tabel', 'gambar',
+    'bab', 'vol', 'nomor', 'edisi', 'penerbit', 'universitas', 'institut', 'fakultas',
+  ]);
+  const escapeRe = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const bodyLower = bodyText.toLowerCase();
+
+  for (const entry of bibEntries) {
+    if (matchedBibIndices.has(entry.index)) continue;
+    const primary = entry.author_key;
+    if (!primary || GENERIC_NON_AUTHOR.has(primary)) continue;
+
+    // Match institutional acronyms (e.g. W3C, ISO, WHO, BPS) case-insensitively as whole word,
+    // or distinctive author surnames (>= 4 chars) mentioned anywhere in the body prose.
+    const isShortAcronym = /^[A-Z0-9]{2,5}$/.test(entry.raw.replace(/^\[\d+\]\s*/, '').split(/[\s.,:(]/)[0] || '');
+    if (primary.length >= 4 || isShortAcronym) {
+      const re = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(primary)}(?![\\p{L}\\p{N}])`, 'iu');
+      if (re.test(bodyLower)) {
+        matchedBibIndices.add(entry.index);
+      }
+    }
+  }
+
   for (const entry of bibEntries) {
     if (!matchedBibIndices.has(entry.index)) {
       unusedReferences.push({
