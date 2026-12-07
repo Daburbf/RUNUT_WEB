@@ -525,8 +525,13 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           if (citationReport.bibliography_found && citationReport.bibliography_start >= 0 && start >= citationReport.bibliography_start) {
             continue;
           }
-          // Headings, subheadings, and table/figure captions are structural, not repetition issues
-          if (issue.category === 'repetition' && isStructuralLine(issue.snippet)) {
+          // Skip structural lines (TOC, headings, subheadings, table/figure captions) unless the issue is a genuine typo/spelling fix
+          const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+          const lineEndIdx = text.indexOf('\n', end);
+          const containingLine = text.slice(lineStart, lineEndIdx === -1 ? text.length : lineEndIdx);
+          const isSpellingOrTypo = issue.source === 'kbbi_eyd'
+            || (issue.category === 'formality' && /typo|salah ketik|ejaan|tidak baku|kbbi|eyd|penulisan kata/i.test(issue.explanation || ''));
+          if ((isStructuralLine(issue.snippet) || isStructuralLine(containingLine)) && !isSpellingOrTypo) {
             continue;
           }
           const key = `${issue.category}:${start}:${end}`;

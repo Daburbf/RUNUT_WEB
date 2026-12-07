@@ -16,6 +16,30 @@ function escapeRegex(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const STRUCTURAL_CAPTION_RE = /^\s*(?:tabel|table|tbl\.?|gambar|gbr\.?|figure|fig\.?|bagan|grafik|diagram|lampiran|appendix|skema|peta|rumus|persamaan)\s+[0-9ivxlcdm]+(?:[.\-][0-9a-z]+)*(?:\s*[:.\-–—]|\s+\S|$)/i
+const CAPTION_BODY_VERB_RE = /^\s*(?:tabel|table|tbl\.?|gambar|gbr\.?|figure|fig\.?|bagan|grafik|diagram|lampiran|appendix|skema|peta|rumus|persamaan)\s+[0-9ivxlcdm]+(?:[.\-][0-9a-z]+)*\s+(?:menunjukkan|memperlihatkan|menjelaskan|menyajikan|menggambarkan|merangkum|menampilkan|memuat|berisi|adalah|merupakan|di\s+atas|di\s+bawah|tersebut|shows?|presents?|illustrates?|summarizes?|displays?|contains?|demonstrates?|indicates?|depicts?|is|are|was|were)\b/i
+const STRUCTURAL_HEADING_RE = /^\s*(?:(?:bab|chapter|bagian|subbab|section)\s+[0-9ivxlcdm]+\b|(?:[IVXLCDM]+\.|[A-Z]\.|\d+(?:\.\d+){0,4}\.?)\s+\S+|(?:daftar\s+(?:isi|tabel|gambar|lampiran|pustaka|singkatan|simbol)|kata\s+pengantar|abstrak|abstract|pendahuluan|tinjauan\s+pustaka|landasan\s+teori|metodologi\s+penelitian|metode\s+penelitian|hasil\s+dan\s+pembahasan|kesimpulan\s+dan\s+saran|kesimpulan|penutup|lembar\s+pengesahan|halaman\s+judul)\s*$)/i
+const TOC_LEADER_RE = /(?:\.{3,}\s*\d+\s*$|\s{2,}\d{1,4}\s*$)/
+
+function isStructuralLineText(line) {
+  const trimmed = String(line || '').trim()
+  if (!trimmed) return false
+  const words = trimmed.split(/\s+/).filter(Boolean)
+  if (STRUCTURAL_CAPTION_RE.test(trimmed) && words.length <= 22 && !CAPTION_BODY_VERB_RE.test(trimmed)) return true
+  if (TOC_LEADER_RE.test(trimmed) && words.length <= 20) return true
+  if (STRUCTURAL_HEADING_RE.test(trimmed) && words.length <= 16 && !/[.!?]$/.test(trimmed)) return true
+  const letters = trimmed.replace(/[^\p{L}]/gu, '')
+  if (letters.length >= 4 && words.length <= 16 && !/[a-z]/.test(trimmed) && !/[.!?]$/.test(trimmed)) return true
+  return false
+}
+
+function isInsideStructuralLine(text, pos) {
+  const lineStart = text.lastIndexOf('\n', Math.max(0, pos - 1)) + 1
+  const lineEnd = text.indexOf('\n', pos)
+  const line = text.slice(lineStart, lineEnd === -1 ? text.length : lineEnd)
+  return isStructuralLineText(line)
+}
+
 function findAllOccurrences(text, needle, maxEnd, limit = 12) {
   const clean = String(needle || '').trim()
   if (clean.length < 3) return []
@@ -24,7 +48,9 @@ function findAllOccurrences(text, needle, maxEnd, limit = 12) {
   const spans = []
   let m
   while ((m = re.exec(hay)) !== null && spans.length < limit) {
-    spans.push([m.index, m.index + m[0].length])
+    if (!isInsideStructuralLine(text, m.index)) {
+      spans.push([m.index, m.index + m[0].length])
+    }
     if (m.index === re.lastIndex) re.lastIndex += 1
   }
   return spans
@@ -80,6 +106,7 @@ const deterministicMarks = computed(() => {
       && f.start_pos >= 0
       && f.end_pos > f.start_pos
       && f.end_pos <= bodyEnd
+      && !isInsideStructuralLine(text, f.start_pos)
     ) {
       out.push({
         s: f.start_pos,
@@ -108,36 +135,43 @@ const deterministicMarks = computed(() => {
     }
   }
 
-  // 3. Pengulangan Frasa & Pembuka Kalimat bila skor Similarity >= 20%
-  const simPct = Number(st.scores?.similarity?.percent || 0)
-  if (simPct >= 20) {
-    for (const p of (st.top_phrases || []).slice(0, 5)) {
-      if (!p?.phrase || p.count < 3) continue
-      for (const [s, e] of findAllOccurrences(text, p.phrase, bodyEnd, 10)) {
+  // 3. Kutipan bersitasi benar (Hijau): sorot sitasi valid dalam teks yang terhubung ke Daftar Pustaka
+  if (st.citation_report?.bibliography_found && (st.citation_report?.in_text_count || 0) > 0) {
+    const missingSet = new Set(missingRefs.map((m) => String(typeof m === 'string' ? m : (m?.citation || '')).toLowerCase()))
+    const validCiteRe = /\([A-ZÀ-Þ][\p{L}'’\- ]{1,45}(?:(?:et\.?\s*al\.?|dkk\.?)|(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+)?,\s*(?:19|20)\d{2}[a-z]?\)/gu
+    const bodyHay = text.slice(0, bodyEnd)
+    let cm
+    let safeCount = 0
+    while ((cm = validCiteRe.exec(bodyHay)) !== null && safeCount < 25) {
+      if (!missingSet.has(cm[0].toLowerCase()) && !isInsideStructuralLine(text, cm.index)) {
         out.push({
-          s,
-          e,
-          priority: 4,
-          color: 'var(--hl-sim-color)',
-          bg: 'var(--hl-sim-bg)',
-          badge: 'Kemiripan Umum',
-          title: `Kemiripan Umum · Frasa "${p.phrase}" berulang ${p.count}x`,
+          s: cm.index,
+          e: cm.index + cm[0].length,
+          priority: 3,
+          color: 'var(--hl-safe-color)',
+          bg: 'var(--hl-safe-bg)',
+          badge: 'Aman / Kutipan Bersitasi Benar',
+          title: `Sitasi terhubung ke Daftar Pustaka: ${cm[0]}`,
         })
+        safeCount += 1
       }
     }
-    for (const o of (st.repeated_openings || []).slice(0, 4)) {
-      if (!o?.opening || o.count < 2) continue
-      for (const [s, e] of findAllOccurrences(text, o.opening, bodyEnd, 8)) {
-        out.push({
-          s,
-          e,
-          priority: 4,
-          color: 'var(--hl-ai-color)',
-          bg: 'var(--hl-ai-bg)',
-          badge: 'Indikator Gaya AI',
-          title: `Indikator Gaya AI · Pembuka kalimat "${o.opening}" berulang ${o.count}x`,
-        })
-      }
+  }
+
+  // 4. Ungkapan Umum / Dikecualikan (Abu-abu): tandai judul Daftar Pustaka yang dikecualikan dari similarity
+  if (typeof bibStart === 'number' && bibStart >= 0 && bibStart < text.length) {
+    const bibLineEnd = text.indexOf('\n', bibStart)
+    const headingEnd = bibLineEnd === -1 ? Math.min(text.length, bibStart + 40) : bibLineEnd
+    if (headingEnd > bibStart) {
+      out.push({
+        s: bibStart,
+        e: headingEnd,
+        priority: 4,
+        color: 'var(--hl-neutral-color)',
+        bg: 'var(--hl-neutral-bg)',
+        badge: 'Ungkapan Umum / Dikecualikan',
+        title: 'Bagian Daftar Pustaka dikecualikan dari perhitungan kemiripan teks.',
+      })
     }
   }
 
