@@ -1,11 +1,11 @@
-// Kategori kanonis - cerminan CATEGORIES di backend (sumber kebenaran).
+// Kategori kanonis - selaras 1-to-1 dengan palet Warna Laporan Analisis (--hl-*).
 export const CATEGORIES = {
-  repetition: { label: 'Pengulangan Kata', icon: 'fa-repeat', color: '#B58900', num: '01', drives: ['similarity'] },
-  sentence_pattern: { label: 'Pola Kalimat', icon: 'fa-align-left', color: '#0B57D0', num: '02', drives: ['similarity', 'ai'] },
-  uniform_structure: { label: 'Struktur Seragam', icon: 'fa-clone', color: '#C2410C', num: '03', drives: ['ai'] },
-  transition: { label: 'Transisi', icon: 'fa-link', color: '#15803D', num: '04', drives: [] },
-  formality: { label: 'Tingkat Formalitas', icon: 'fa-user-tie', color: '#7E22CE', num: '05', drives: [] },
-  style_consistency: { label: 'Konsistensi Gaya', icon: 'fa-wand-magic-sparkles', color: '#4B5563', num: '06', drives: [] },
+  repetition: { label: 'Pengulangan Kata', icon: 'fa-repeat', color: 'var(--hl-sim-color)', bg: 'var(--hl-sim-bg)', num: '01', drives: ['similarity'] },
+  sentence_pattern: { label: 'Pola Kalimat', icon: 'fa-align-left', color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', num: '02', drives: ['similarity', 'ai'] },
+  uniform_structure: { label: 'Struktur Seragam', icon: 'fa-clone', color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', num: '03', drives: ['ai'] },
+  transition: { label: 'Transisi', icon: 'fa-link', color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', num: '04', drives: [] },
+  formality: { label: 'Ejaan & Formalitas', icon: 'fa-user-tie', color: 'var(--hl-formality-color)', bg: 'var(--hl-formality-bg)', num: '05', drives: [] },
+  style_consistency: { label: 'Konsistensi Gaya', icon: 'fa-wand-magic-sparkles', color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', num: '06', drives: [] },
 };
 
 export const DECISIONS = ['active', 'applied', 'rejected'];

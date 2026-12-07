@@ -40,13 +40,10 @@ const badge = () => {
       >
         {{ badge() }}
       </span>
-      <span v-else-if="issue.needs_manual_review" class="ml-auto shrink-0 border border-black/40 bg-white px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none tracking-wider text-black/80">
-        Cek manual
-      </span>
       <button
         type="button"
         class="swiss-snap-fast flex h-7 w-7 shrink-0 items-center justify-center border border-black/15 bg-white text-[10px] text-black/55 hover:border-black hover:bg-black hover:text-white"
-        :class="{ 'ml-auto': !badge() && !issue.needs_manual_review }"
+        :class="{ 'ml-auto': !badge() }"
         :aria-label="'Lihat temuan ' + index + ' di teks'"
         title="Sorot posisi di teks asli"
         @click.stop="$emit('locate', issue.id)"

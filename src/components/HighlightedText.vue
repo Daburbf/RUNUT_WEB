@@ -215,11 +215,11 @@ const cat = (i) => CATEGORIES[canon(i.category || i.type)]
 
 function markStyle(m) {
   if (m.isIssue) {
-    const color = cat(m).color
+    const meta = cat(m)
     if (props.selected === m.id) return { background: '#000000', color: '#FFFFFF', borderColor: '#000000' }
     return {
-      background: statusOf(m) === 'applied' ? `${color}47` : `${color}26`,
-      borderColor: statusOf(m) === 'applied' ? color : `${color}99`,
+      background: meta.bg,
+      borderColor: meta.color,
     }
   }
   return {

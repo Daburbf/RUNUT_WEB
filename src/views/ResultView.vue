@@ -34,10 +34,11 @@ const moreEl = ref(null)
 const preservation = ref(null)
 
 const REPORT_COLORS = [
-  { color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', text: 'var(--hl-ai-text)', label: 'Indikator Gaya AI' },
+  { color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', text: 'var(--hl-ai-text)', label: 'Indikator Gaya AI (Pola, Struktur, Transisi, Gaya)' },
+  { color: 'var(--hl-formality-color)', bg: 'var(--hl-formality-bg)', text: 'var(--hl-formality-text)', label: 'Ejaan & Formalitas (KBBI)' },
+  { color: 'var(--hl-sim-color)', bg: 'var(--hl-sim-bg)', text: 'var(--hl-sim-text)', label: 'Kemiripan Umum & Pengulangan' },
   { color: 'var(--hl-strong-color)', bg: 'var(--hl-strong-bg)', text: 'var(--hl-strong-text)', label: 'Kecocokan Kuat Tanpa Sitasi' },
   { color: 'var(--hl-citation-color)', bg: 'var(--hl-citation-bg)', text: 'var(--hl-citation-text)', label: 'Masalah Sitasi & Pustaka' },
-  { color: 'var(--hl-sim-color)', bg: 'var(--hl-sim-bg)', text: 'var(--hl-sim-text)', label: 'Kemiripan Umum' },
   { color: 'var(--hl-safe-color)', bg: 'var(--hl-safe-bg)', text: 'var(--hl-safe-text)', label: 'Aman / Kutipan Bersitasi Benar' },
   { color: 'var(--hl-neutral-color)', bg: 'var(--hl-neutral-bg)', text: 'var(--hl-neutral-text)', label: 'Ungkapan Umum / Dikecualikan' },
 ]
