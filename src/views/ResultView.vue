@@ -130,7 +130,8 @@ async function downloadAnalysisReport(format) {
     const ext = format === 'annotated' ? (preservation.value?.format || 'pdf') : format
     const name = format === 'annotated' ? `${base}-annotated.${ext}` : `${base}-analysis-report.${ext}`
     await downloadFile(`/api/documents/${doc.value.id}/analysis-report?format=${format}`, name)
-    say(`Laporan analisis (${format.toUpperCase()}) berhasil diunduh.`)
+    await auth.refreshProfile()
+    say(`Laporan analisis (${format.toUpperCase()}) berhasil diunduh (-1 Token).`)
   } catch (e) {
     fail(e.message || 'Gagal mengunduh laporan analisis.')
   }
@@ -645,27 +646,27 @@ async function copyRevised() {
 
           <details ref="reportEl" class="relative">
             <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 border-2 border-black bg-white px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-black hover:bg-black hover:text-white">
-              <i class="fa-solid fa-file-shield text-[10px] text-[#FF3000]"></i>Laporan Analisis (Gratis)<i class="fa-solid fa-chevron-down text-[9px]"></i>
+              <i class="fa-solid fa-file-shield text-[10px] text-[#FF3000]"></i>Laporan Analisis (-1 Token)<i class="fa-solid fa-chevron-down text-[9px]"></i>
             </summary>
             <div class="absolute right-0 z-40 mt-1 w-64 border-2 border-black bg-white">
               <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
-                Ringkasan &amp; Template Beranotasi
+                Ringkasan &amp; Template Beranotasi · 1 Token
               </div>
               <button
                 type="button"
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('pdf')"
               >
-                <span>Laporan PDF + Sorotan</span>
-                <i class="fa-regular fa-file-pdf text-[#FF3000]"></i>
+                <span><i class="fa-regular fa-file-pdf mr-1.5 text-[#FF3000]"></i>Laporan PDF + Sorotan</span>
+                <span class="text-[#FF3000]">1 Token</span>
               </button>
               <button
                 type="button"
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('docx')"
               >
-                <span>Laporan DOCX</span>
-                <i class="fa-regular fa-file-word text-blue-700"></i>
+                <span><i class="fa-regular fa-file-word mr-1.5 text-blue-700"></i>Laporan DOCX</span>
+                <span class="text-[#FF3000]">1 Token</span>
               </button>
               <button
                 v-if="preservation?.has_original_file"
@@ -673,8 +674,8 @@ async function copyRevised() {
                 class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('annotated')"
               >
-                <span>Salinan Asli Beranotasi</span>
-                <i class="fa-solid fa-highlighter text-amber-600"></i>
+                <span><i class="fa-solid fa-highlighter mr-1.5 text-amber-600"></i>Salinan Asli Beranotasi</span>
+                <span class="text-[#FF3000]">1 Token</span>
               </button>
             </div>
           </details>

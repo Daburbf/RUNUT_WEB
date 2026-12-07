@@ -654,6 +654,7 @@ export const downloadDocument = asyncHandler(async (req, res) => {
 
 // GET /api/documents/:id/analysis-report?format=json|pdf|docx|annotated
 // Ekspor laporan analisis terpisah dari dokumen asli pengguna (tanpa watermark RUNUT).
+// Unduhan berkas (pdf, docx, annotated) dikenakan 1 token setelah berkas berhasil dibuat.
 export const downloadAnalysisReport = asyncHandler(async (req, res) => {
   const doc = await ownDocument(req.user.id, req.params.id);
   const analysis = await latestAnalysis(doc.id);
@@ -662,6 +663,30 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
   const safe = (doc.title || 'dokumen').replace(/[^\p{L}\p{N}\- ]+/gu, '').trim().slice(0, 80) || 'dokumen';
 
   const report = buildAnalysisReport({ document: doc, analysis, issues });
+
+  const chargeReportDownload = async (label) => {
+    const deduction = await tokenTransactions.deduct({
+      user_id: req.user.id,
+      amount: DOWNLOAD_TOKEN_COST,
+      description: `Unduh laporan analisis "${doc.title}" (${label})`,
+      reference_type: 'download',
+      reference_id: doc.id,
+      meta: { document_id: doc.id, format, report: true },
+    });
+    if (!deduction.ok) {
+      throw new HttpError(
+        402,
+        `Saldo token tidak mencukupi untuk mengunduh laporan analisis. Dibutuhkan ${DOWNLOAD_TOKEN_COST} token, saldo Anda ${deduction.balance} token.`,
+        {
+          code: 'INSUFFICIENT_TOKENS',
+          required: DOWNLOAD_TOKEN_COST,
+          balance: deduction.balance,
+        },
+      );
+    }
+    res.setHeader('X-Token-Cost', String(DOWNLOAD_TOKEN_COST));
+    res.setHeader('X-Token-Balance', String(deduction.balance));
+  };
 
   if (format === 'pdf') {
     let annotatedOriginalPdfBuffer = null;
@@ -682,6 +707,7 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
     }
 
     const pdfBuf = await generateAnalysisReportPdf(report, { annotatedOriginalPdfBuffer });
+    await chargeReportDownload('PDF');
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${safe}-analysis-report.pdf"`);
     res.setHeader('X-Report-Artifact', 'analysis-report-pdf');
@@ -693,6 +719,7 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
 
   if (format === 'docx') {
     const docxBuf = await generateAnalysisReportDocx(report);
+    await chargeReportDownload('DOCX');
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="${safe}-analysis-report.docx"`);
     res.setHeader('X-Report-Artifact', 'analysis-report-docx');
@@ -714,6 +741,7 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
         code: 'ANNOTATED_UNAVAILABLE',
       });
     }
+    await chargeReportDownload(`ANNOTATED-${annotated.format.toUpperCase()}`);
     res.setHeader('Content-Type', annotated.mime);
     res.setHeader('Content-Disposition', `attachment; filename="${safe}-annotated.${annotated.format}"`);
     res.setHeader('X-Annotated-Copy', 'true');
