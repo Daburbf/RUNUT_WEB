@@ -911,7 +911,7 @@ async function copyRevised() {
 
               <!-- Validasi Sitasi & Daftar Pustaka -->
               <div v-if="citationReport" class="border-2 border-black p-4">
-                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Sitasi & Daftar Pustaka</p>
+                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Sitasi &amp; Daftar Pustaka</p>
                 <dl class="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase">
                   <div class="border border-black/15 bg-[#F8F8F8] p-2">
                     <dt class="text-black/50">Gaya Terdeteksi</dt>
@@ -922,14 +922,89 @@ async function copyRevised() {
                     <dd class="mt-0.5 text-sm font-black">{{ citationReport.in_text_count }} / {{ citationReport.bibliography_count }}</dd>
                   </div>
                   <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                    <dt class="text-black/50">Terverifikasi Daring</dt>
+                    <dd class="mt-0.5 text-sm font-black text-emerald-700">{{ citationReport.verified_count ?? 0 }}</dd>
+                  </div>
+                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
                     <dt class="text-black/50">Pustaka Hilang</dt>
                     <dd class="mt-0.5 text-sm font-black text-[#FF3000]">{{ citationReport.missing_references?.length ?? 0 }}</dd>
                   </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
-                    <dt class="text-black/50">Tidak Dikutip / Duplikat</dt>
-                    <dd class="mt-0.5 text-sm font-black">{{ (citationReport.unused_references?.length ?? 0) + (citationReport.duplicate_references?.length ?? 0) }}</dd>
+                  <div class="col-span-2 border border-black/15 bg-[#F8F8F8] p-2">
+                    <dt class="text-black/50">Tidak Dikutip dalam Naskah / Duplikat</dt>
+                    <dd class="mt-0.5 text-sm font-black">
+                      {{ citationReport.unused_references?.length ?? 0 }} tidak dikutip · {{ citationReport.duplicate_references?.length ?? 0 }} duplikat
+                    </dd>
                   </div>
                 </dl>
+
+                <div v-if="citationReport.bibliography_verification?.length" class="mt-3 border-t border-black/15 pt-2.5">
+                  <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/60">
+                    Daftar Pustaka &amp; Status Verifikasi ({{ citationReport.bibliography_verification.length }})
+                  </p>
+                  <ul class="mt-2 max-h-56 space-y-2 overflow-y-auto pr-1 text-xs">
+                    <li
+                      v-for="refItem in citationReport.bibliography_verification"
+                      :key="refItem.index"
+                      class="border border-black/15 bg-[#F8F8F8] p-2.5"
+                    >
+                      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[9px] font-bold uppercase">
+                        <span class="text-black/50">#{{ refItem.index }}</span>
+                        <span
+                          :class="[
+                            'px-1.5 py-0.5',
+                            refItem.verification_status === 'verified' || refItem.verification_status === 'partially_verified'
+                              ? 'bg-emerald-100 text-emerald-900'
+                              : (refItem.verification_status === 'not_found' || refItem.verification_status === 'metadata_mismatch'
+                                ? 'bg-red-100 text-red-800'
+                                : 'bg-black/10 text-black/70'),
+                          ]"
+                        >
+                          {{
+                            refItem.verification_status === 'verified'
+                              ? 'Terverifikasi'
+                              : (refItem.verification_status === 'partially_verified'
+                                ? 'Terverifikasi Sebagian'
+                                : (refItem.verification_status === 'metadata_mismatch'
+                                  ? 'Metadata Berbeda'
+                                  : (refItem.verification_status === 'not_found' ? 'Tidak Ditemukan' : 'Belum Diverifikasi')))
+                          }}
+                        </span>
+                        <span
+                          :class="[
+                            'px-1.5 py-0.5',
+                            refItem.cited_in_text ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-950',
+                          ]"
+                        >
+                          {{ refItem.cited_in_text ? 'Dikutip di Naskah' : 'Tidak Dikutip' }}
+                        </span>
+                      </div>
+                      <p class="mt-1 leading-snug text-black/85">{{ refItem.entry }}</p>
+                      <p v-if="!refItem.cited_in_text" class="mt-1 text-[11px] text-amber-950">
+                        {{ refItem.usage_note }}
+                      </p>
+                      <p class="mt-0.5 text-[11px] text-black/60">
+                        {{ refItem.verification_note }}
+                        <a
+                          v-if="refItem.matched_url"
+                          :href="refItem.matched_url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="ml-1 font-mono text-[10px] font-bold underline"
+                        >
+                          Buka Sumber
+                        </a>
+                      </p>
+                    </li>
+                  </ul>
+                </div>
+
+                <ul v-else-if="citationReport.unused_references?.length" class="mt-3 max-h-40 space-y-1.5 overflow-y-auto border-t border-black/15 pt-2 text-xs">
+                  <li v-for="u in citationReport.unused_references" :key="u.index" class="border-l-2 border-amber-700 pl-2">
+                    <p class="font-mono text-[10px] font-bold uppercase text-amber-950">Tidak dikutip dalam sitasi (#{{ u.index }})</p>
+                    <p class="text-black/80">{{ u.entry }}</p>
+                  </li>
+                </ul>
+
                 <p class="mt-2.5 text-xs text-black/65">
                   <i class="fa-solid fa-shield-halved mr-1 text-black"></i>
                   Bagian Daftar Pustaka dilindungi dari penulisan ulang otomatis.

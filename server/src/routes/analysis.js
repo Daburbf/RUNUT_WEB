@@ -8,7 +8,7 @@ import {
 import { HttpError, asyncHandler } from '../middleware/errors.js';
 import { AiError, analyzeWithProvider } from '../services/aiProvider.js';
 import { rankIssues, validateAiIssues } from '../services/aiValidate.js';
-import { computeStats, computeScores, countWords, CATEGORIES } from '../services/stats.js';
+import { computeStats, computeScores, countWords, isStructuralLine, CATEGORIES } from '../services/stats.js';
 import { splitForAi, mapLimit } from '../services/chunk.js';
 import {
   MIN_ANALYSIS_WORDS,
@@ -475,6 +475,10 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           const end = issue.end_pos + result.chunk.offset;
           // Protect bibliography section from automated text edits
           if (citationReport.bibliography_found && citationReport.bibliography_start >= 0 && start >= citationReport.bibliography_start) {
+            continue;
+          }
+          // Headings, subheadings, and table/figure captions are structural, not repetition issues
+          if (issue.category === 'repetition' && isStructuralLine(issue.snippet)) {
             continue;
           }
           const key = `${issue.category}:${start}:${end}`;

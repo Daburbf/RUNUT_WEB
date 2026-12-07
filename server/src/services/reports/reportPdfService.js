@@ -284,11 +284,38 @@ export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBu
     ['Detected Citation Style', report.citation_and_bibliography.detected_style],
     ['In-Text Citations', report.citation_and_bibliography.in_text_count],
     ['Bibliography Entries', report.citation_and_bibliography.bibliography_count],
+    ['Verified Online References', report.citation_and_bibliography.verified_count ?? 0],
     ['Missing References', report.citation_and_bibliography.missing_references.length],
     ['Unused Bibliography Entries', report.citation_and_bibliography.unused_references.length],
     ['Duplicate References', report.citation_and_bibliography.duplicate_references.length],
     ['Metadata Mismatches', report.citation_and_bibliography.metadata_mismatches.length],
   ]);
+
+  const bibList = report.citation_and_bibliography.bibliography_verification || [];
+  if (bibList.length > 0) {
+    y -= 4;
+    for (const item of bibList.slice(0, 40)) {
+      const statusTag = item.verification_status === 'verified'
+        ? 'VERIFIED'
+        : (item.verification_status === 'partially_verified'
+          ? 'PARTIALLY VERIFIED'
+          : (item.verification_status === 'not_found' ? 'NOT FOUND' : String(item.verification_status || 'UNVERIFIED').toUpperCase()));
+      const usageTag = item.cited_in_text ? 'Cited in text' : 'Not cited in text';
+      drawParagraph(`[#${item.index}] ${statusTag} | ${usageTag}: ${String(item.entry || '').slice(0, 220)}`, { size: 8.5, font: bold, lead: 12 });
+      if (!item.cited_in_text && item.usage_note) {
+        drawParagraph(`Note: ${item.usage_note}`, { size: 8, indent: 10, color: rgb(0.55, 0.3, 0.05), lead: 11 });
+      }
+      if (item.verification_note) {
+        drawParagraph(item.verification_note, { size: 8, indent: 10, color: rgb(0.3, 0.3, 0.3), lead: 11 });
+      }
+      if (item.matched_url) {
+        ensureSpace(13);
+        page.drawText(clean(`  ${item.matched_url}`).slice(0, 95), { x: MARGIN + 10, y, size: 8, font: regular, color: rgb(0.145, 0.388, 0.922) });
+        addLinkAnnotation(doc, page, [MARGIN + 10, y - 2, MARGIN + CONTENT_W - 10, y + 10], item.matched_url);
+        y -= 12;
+      }
+    }
+  }
 
   drawHeading('7. Writing Quality Recommendations');
   drawKeyValueRows([

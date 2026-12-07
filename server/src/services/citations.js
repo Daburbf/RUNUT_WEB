@@ -358,6 +358,94 @@ export async function verifyDoiMetadata(doi, entry, { fetchImpl = fetch, timeout
   };
 }
 
+async function searchExternalByBibliographicQuery(entry, fetchImpl, timeoutMs) {
+  const query = String(entry.raw || '')
+    .replace(/^\[\d+\]\s*/, '')
+    .replace(URL_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  if (query.length < 15) return { found: false, unavailable: false, source: 'none' };
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(
+      `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(query)}&rows=2`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
+        signal: ctrl.signal,
+      },
+    );
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      for (const item of (data?.message?.items || [])) {
+        const title = Array.isArray(item.title) ? item.title[0] : (item.title || null);
+        const authors = (item.author || []).map((a) => a.family || a.name || '').filter(Boolean);
+        const dateParts = item?.published?.['date-parts']?.[0] || item?.issued?.['date-parts']?.[0] || [];
+        const candidate = {
+          doi: item.DOI || null,
+          title,
+          authors,
+          year: dateParts[0] || null,
+          journal: Array.isArray(item['container-title']) ? item['container-title'][0] : (item.publisher || null),
+          url: item.URL || (item.DOI ? `https://doi.org/${item.DOI}` : null),
+        };
+        const cmp = compareEntryWithMetadata(entry, candidate);
+        const hasTitleMatch = cmp.verified_fields.includes('title');
+        const hasAuthorOrYear = cmp.verified_fields.includes('author') || cmp.verified_fields.includes('year');
+        if (hasTitleMatch && hasAuthorOrYear) {
+          return { found: true, source: 'crossref', candidate, comparison: cmp };
+        }
+      }
+    }
+  } catch {
+    // Fall through to OpenAlex
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const oaCtrl = new AbortController();
+  const oaTimer = setTimeout(() => oaCtrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(
+      `https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=2`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
+        signal: oaCtrl.signal,
+      },
+    );
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      for (const work of (data?.results || [])) {
+        const doi = work.doi ? String(work.doi).replace(/^https?:\/\/doi\.org\//i, '') : null;
+        const candidate = {
+          doi,
+          title: work.title || null,
+          authors: (work.authorships || []).map((a) => a?.author?.display_name || '').filter(Boolean),
+          year: work.publication_year || null,
+          journal: work?.primary_location?.source?.display_name || null,
+          url: work?.open_access?.oa_url || work?.primary_location?.landing_page_url || (doi ? `https://doi.org/${doi}` : null),
+        };
+        const cmp = compareEntryWithMetadata(entry, candidate);
+        const hasTitleMatch = cmp.verified_fields.includes('title');
+        const hasAuthorOrYear = cmp.verified_fields.includes('author') || cmp.verified_fields.includes('year');
+        if (hasTitleMatch && hasAuthorOrYear) {
+          return { found: true, source: 'openalex', candidate, comparison: cmp };
+        }
+      }
+      return { found: false, unavailable: false, source: 'crossref+openalex' };
+    }
+    return { found: false, unavailable: true, source: 'crossref+openalex' };
+  } catch {
+    return { found: false, unavailable: true, source: 'crossref+openalex' };
+  } finally {
+    clearTimeout(oaTimer);
+  }
+}
+
 export async function validateCitations(text, { verifyExternal = false, fetchImpl = fetch, timeoutMs = 4500 } = {}) {
   const source = String(text || '');
   const bib = findBibliographySection(source);
@@ -441,55 +529,129 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
 
   for (const entry of bibEntries) {
     if (!matchedBibIndices.has(entry.index)) {
-      unusedReferences.push({ index: entry.index, entry: entry.raw });
+      unusedReferences.push({
+        index: entry.index,
+        entry: entry.raw,
+        note: 'Entri daftar pustaka ini tidak ditemukan dikutip di dalam tubuh naskah.',
+      });
     }
   }
 
   const verifiedAbstractSources = [];
+  const bibliographyVerification = [];
+  let nonDoiLookups = 0;
+  const MAX_NON_DOI_LOOKUPS = 15;
 
   for (const entry of bibEntries) {
-    for (const doi of entry.dois) {
-      if (verifyExternal) {
-        const check = await verifyDoiMetadata(doi, entry, { fetchImpl, timeoutMs });
-        doiChecks.push(check);
-        if (check.mismatches?.length) {
-          for (const m of check.mismatches) {
-            metadataMismatches.push({
-              type: 'doi_metadata_mismatch',
+    const citedInText = matchedBibIndices.has(entry.index);
+    const usageNote = citedInText
+      ? 'Digunakan dalam sitasi tubuh naskah.'
+      : 'Entri daftar pustaka ini tidak ditemukan dikutip di dalam tubuh naskah. Pertimbangkan untuk menambahkan sitasinya atau menghapusnya dari daftar pustaka.';
+
+    let entryVerification = {
+      index: entry.index,
+      entry: entry.raw,
+      cited_in_text: citedInText,
+      usage_note: usageNote,
+      verification_status: 'unverified',
+      verification_note: 'Verifikasi daring belum dijalankan untuk entri ini.',
+      matched_title: null,
+      matched_doi: entry.dois[0] || null,
+      matched_url: entry.urls[0] || null,
+      source_provider: null,
+    };
+
+    if (entry.dois.length > 0) {
+      for (const doi of entry.dois) {
+        if (verifyExternal) {
+          const check = await verifyDoiMetadata(doi, entry, { fetchImpl, timeoutMs });
+          doiChecks.push(check);
+          if (check.mismatches?.length) {
+            for (const m of check.mismatches) {
+              metadataMismatches.push({
+                type: 'doi_metadata_mismatch',
+                doi,
+                field: m.field,
+                entry_value: m.entry_value,
+                source_value: m.source_value,
+                message: m.message,
+              });
+            }
+          }
+          if (check.abstract) {
+            verifiedAbstractSources.push({
+              title: check.title || doi,
+              author: Array.isArray(check.authors) ? check.authors.join(', ') : null,
+              year: check.year || null,
               doi,
-              field: m.field,
-              entry_value: m.entry_value,
-              source_value: m.source_value,
-              message: m.message,
+              url: check.oa_url || check.url || `https://doi.org/${doi}`,
+              source_type: 'external_academic_abstract',
+              accessibility_status: check.accessibility_status || SOURCE_STATUS.OPEN_ACCESS,
+              text: check.abstract,
             });
           }
-        }
-        if (check.abstract) {
-          verifiedAbstractSources.push({
-            title: check.title || doi,
-            author: Array.isArray(check.authors) ? check.authors.join(', ') : null,
-            year: check.year || null,
+          entryVerification = {
+            ...entryVerification,
+            verification_status: check.status === 'invalid_doi'
+              ? 'not_found'
+              : (check.status === 'source_unavailable' ? 'unverified' : check.status),
+            verification_note: check.status === 'verified' || check.status === 'partially_verified'
+              ? `Terverifikasi melalui DOI pada ${check.source || 'basis data ilmiah'}.`
+              : (check.status === 'metadata_mismatch'
+                ? 'DOI ditemukan, tetapi terdapat ketidaksesuaian metadata (penulis/tahun/judul).'
+                : (check.status === 'invalid_doi'
+                  ? 'DOI tidak ditemukan pada basis data ilmiah (Crossref/OpenAlex).'
+                  : 'Layanan verifikasi daring tidak dapat dijangkau sementara.')),
+            matched_title: check.title || null,
+            matched_doi: doi,
+            matched_url: check.oa_url || check.url || `https://doi.org/${doi}`,
+            source_provider: check.source || null,
+          };
+        } else {
+          doiChecks.push({
             doi,
-            url: check.oa_url || check.url || `https://doi.org/${doi}`,
-            source_type: 'external_academic_abstract',
-            accessibility_status: check.accessibility_status || SOURCE_STATUS.OPEN_ACCESS,
-            text: check.abstract,
+            status: 'unverified',
+            metadata_status: SOURCE_STATUS.UNVERIFIED,
+            accessibility_status: SOURCE_STATUS.UNVERIFIED,
+            source: 'offline',
+            verified_fields: [],
+            mismatches: [],
+            reason: 'Verifikasi eksternal tidak dijalankan; aktifkan verify_citations untuk memeriksa metadata DOI via Crossref/OpenAlex/Unpaywall/Semantic Scholar/DOAJ.',
           });
         }
-      } else {
-        doiChecks.push({
-          doi,
-          status: 'unverified',
-          metadata_status: SOURCE_STATUS.UNVERIFIED,
-          accessibility_status: SOURCE_STATUS.UNVERIFIED,
-          source: 'offline',
-          verified_fields: [],
-          mismatches: [],
-          reason: 'Verifikasi eksternal tidak dijalankan; aktifkan verify_citations untuk memeriksa metadata DOI via Crossref/OpenAlex/Unpaywall/Semantic Scholar/DOAJ.',
-        });
+      }
+    } else if (verifyExternal && nonDoiLookups < MAX_NON_DOI_LOOKUPS) {
+      nonDoiLookups += 1;
+      const lookup = await searchExternalByBibliographicQuery(entry, fetchImpl, timeoutMs);
+      if (lookup.found) {
+        const cmpStatus = lookup.comparison.status;
+        entryVerification = {
+          ...entryVerification,
+          verification_status: cmpStatus,
+          verification_note: cmpStatus === 'metadata_mismatch'
+            ? `Referensi ditemukan di ${lookup.source}, namun terdapat perbedaan metadata (tahun/penulis).`
+            : `Terverifikasi secara daring melalui ${lookup.source}.`,
+          matched_title: lookup.candidate.title || null,
+          matched_doi: lookup.candidate.doi || null,
+          matched_url: lookup.candidate.url || null,
+          source_provider: lookup.source,
+        };
+      } else if (!lookup.unavailable) {
+        entryVerification = {
+          ...entryVerification,
+          verification_status: 'not_found',
+          verification_note: 'Tidak ditemukan kecocokan pada basis data ilmiah terbuka (Crossref/OpenAlex); pastikan judul, penulis, dan tahun terbit sudah benar.',
+          source_provider: lookup.source,
+        };
       }
     }
+
+    bibliographyVerification.push(entryVerification);
   }
+
+  const verifiedReferences = bibliographyVerification.filter(
+    (b) => b.verification_status === 'verified' || b.verification_status === 'partially_verified',
+  );
 
   return {
     detected_style: detectedStyle,
@@ -498,6 +660,9 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
     bibliography_start: bib.start,
     in_text_count: inText.length,
     bibliography_count: bibEntries.length,
+    verified_count: verifiedReferences.length,
+    verified_references: verifiedReferences,
+    bibliography_verification: bibliographyVerification,
     missing_references: missingReferences,
     unused_references: unusedReferences,
     duplicate_references: duplicateReferences,

@@ -286,3 +286,59 @@ test('KBBI/EYD V spelling checker catches non-standard Indonesian words while pr
   // English documents must not trigger Indonesian KBBI rules.
   assert.equal(checkKbbiSpelling('The survey results show clear trends.', { language: 'en' }).length, 0);
 });
+
+test('Citation engine verifies non-DOI bibliography entries online and reports formal unused-reference notes', async () => {
+  const { validateCitations } = await import('../src/services/citations.js');
+  const { isStructuralLine } = await import('../src/services/stats.js');
+
+  assert.equal(isStructuralLine('Perancangan Sistem Informasi Akademik'), true);
+  assert.equal(isStructuralLine('A. Latar Belakang Masalah'), true);
+  assert.equal(isStructuralLine('II. Tinjauan Pustaka'), true);
+
+  const docText = [
+    'Evaluasi usability sangat penting bagi sistem informasi (Wijaya, 2023).',
+    '',
+    'Daftar Pustaka',
+    'Wijaya, A. (2023). Evaluasi Usability Sistem Informasi Akademik. Jurnal Informatika.',
+    'Santoso, B. (2021). Buku Referensi Tidak Dikutip dalam Naskah Ini. Penerbit Nusantara.',
+  ].join('\n');
+
+  const mockFetch = async (url) => {
+    if (String(url).includes('api.crossref.org/works?query.bibliographic=')) {
+      if (decodeURIComponent(String(url)).includes('Wijaya')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            message: {
+              items: [{
+                DOI: '10.1234/usability.2023',
+                title: ['Evaluasi Usability Sistem Informasi Akademik'],
+                author: [{ family: 'Wijaya' }],
+                published: { 'date-parts': [[2023]] },
+                URL: 'https://doi.org/10.1234/usability.2023',
+              }],
+            },
+          }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ message: { items: [] } }) };
+    }
+    if (String(url).includes('api.openalex.org/works?search=')) {
+      return { ok: true, status: 200, json: async () => ({ results: [] }) };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+
+  const report = await validateCitations(docText, { verifyExternal: true, fetchImpl: mockFetch });
+  assert.equal(report.bibliography_count, 2);
+  assert.equal(report.verified_count, 1);
+  assert.equal(report.verified_references.length, 1);
+  assert.equal(report.verified_references[0].cited_in_text, true);
+  assert.equal(report.verified_references[0].matched_doi, '10.1234/usability.2023');
+
+  const unusedEntry = report.bibliography_verification.find((b) => !b.cited_in_text);
+  assert.ok(unusedEntry, 'Unused bibliography entry must be listed');
+  assert.equal(unusedEntry.verification_status, 'not_found');
+  assert.match(unusedEntry.usage_note, /tidak ditemukan dikutip/i);
+});

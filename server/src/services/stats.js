@@ -30,7 +30,9 @@ export const COMMON_WORDS = new Set([
 const STRUCTURAL_CAPTION_RE = /^\s*(?:tabel|table|tbl\.?|gambar|gbr\.?|figure|fig\.?|bagan|grafik|diagram|lampiran|appendix|skema|peta|rumus|persamaan)\s+[0-9ivxlcdm]+(?:[.\-][0-9a-z]+)*(?:\s*[:.\-–—]|\s+\S|$)/i;
 const CAPTION_BODY_VERB_RE = /^\s*(?:tabel|table|tbl\.?|gambar|gbr\.?|figure|fig\.?|bagan|grafik|diagram|lampiran|appendix|skema|peta|rumus|persamaan)\s+[0-9ivxlcdm]+(?:[.\-][0-9a-z]+)*\s+(?:menunjukkan|memperlihatkan|menjelaskan|menyajikan|menggambarkan|merangkum|menampilkan|memuat|berisi|adalah|merupakan|di\s+atas|di\s+bawah|tersebut|shows?|presents?|illustrates?|summarizes?|displays?|contains?|demonstrates?|indicates?|depicts?|is|are|was|were)\b/i;
 const STRUCTURAL_CHAPTER_RE = /^\s*(?:bab|chapter|bagian|subbab|section)\s+[0-9ivxlcdm]+\b/i;
-const STRUCTURAL_NUMBERED_HEADING_RE = /^\s*\d+(?:\.\d+){1,4}\.?\s+\S+/;
+const STRUCTURAL_ROMAN_OR_LETTER_HEADING_RE = /^\s*(?:[IVXLCDM]+\.|[A-Z]\.)\s+\S+/;
+const STRUCTURAL_NUMBERED_HEADING_RE = /^\s*\d+(?:\.\d+){0,4}\.?\s+\S+/;
+const TITLE_STOPWORDS = new Set(['dan', 'di', 'ke', 'dari', 'pada', 'untuk', 'dengan', 'yang', 'atau', 'serta', 'dalam', 'terhadap', 'melalui', 'of', 'the', 'and', 'in', 'on', 'for', 'to', 'with', 'a', 'an']);
 const STRUCTURAL_SECTION_NAME_RE = /^\s*(?:daftar\s+(?:isi|tabel|gambar|lampiran|pustaka|singkatan|simbol|istilah)|kata\s+pengantar|abstrak|abstract|pendahuluan|tinjauan\s+pustaka|landasan\s+teori|metodologi\s+penelitian|metode\s+penelitian|hasil\s+dan\s+pembahasan|pembahasan|kesimpulan\s+dan\s+saran|kesimpulan|saran|penutup|ucapan\s+terima\s+kasih|lembar\s+pengesahan|halaman\s+judul|halaman\s+pengesahan|table\s+of\s+contents|list\s+of\s+(?:tables|figures)|references|bibliography|acknowledgements?)\s*$/i;
 const STRUCTURAL_COVER_META_RE = /^\s*(?:kode\s+mata\s+kuliah|mata\s+kuliah|disusun\s+oleh|oleh\s*:|dosen\s+pengampu|pembimbing|program\s+studi|fakultas|jurusan|departemen|nim\s*:|npm\s*:|kelas\s*:|semester\s*:|tahun\s+akademik)\b/i;
 const TOC_LEADER_RE = /(?:\.{3,}\s*\d+\s*$|\s{2,}\d{1,4}\s*$)/;
@@ -52,11 +54,25 @@ export function isStructuralLine(line) {
   if (STRUCTURAL_NUMBERED_HEADING_RE.test(trimmed) && words.length <= 14 && !/[.!?]$/.test(trimmed)) {
     return true;
   }
+  if (STRUCTURAL_ROMAN_OR_LETTER_HEADING_RE.test(trimmed) && words.length <= 14 && !/[.!?]$/.test(trimmed)) {
+    return true;
+  }
 
   // Short ALL-CAPS titles or running headers (e.g. cover page titles, chapter banners)
   const letters = trimmed.replace(/[^\p{L}]/gu, '');
   if (letters.length >= 4 && words.length <= 16 && !/[a-z]/.test(trimmed) && !/[.!?]$/.test(trimmed)) {
     return true;
+  }
+
+  // Title Case standalone headings/subheadings without sentence-ending punctuation
+  if (words.length >= 2 && words.length <= 12 && !/[.!?;]$/.test(trimmed) && !trimmed.includes(',')) {
+    const contentWords = words.filter((w) => !TITLE_STOPWORDS.has(w.toLowerCase()) && /^[\p{L}]/u.test(w));
+    if (contentWords.length >= 2) {
+      const capitalized = contentWords.filter((w) => /^\p{Lu}/u.test(w)).length;
+      if (capitalized / contentWords.length >= 0.7) {
+        return true;
+      }
+    }
   }
 
   return false;

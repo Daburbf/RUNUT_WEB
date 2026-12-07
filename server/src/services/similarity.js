@@ -748,7 +748,14 @@ export function analyzeSimilarity(text, {
       const last = group[group.length - 1];
       const paraObj = first.paragraph_index ? paragraphs.find((p) => p.paragraph_index === first.paragraph_index) : null;
       const totalParaSents = first.paragraph_index ? (paragraphSentenceCounts.get(first.paragraph_index) || 1) : 1;
-      const promoteWholeParagraph = Boolean(paraObj && group.length >= 2 && (group.length / totalParaSents) >= 0.6);
+      const matchedWordsInPara = group.reduce((sum, g) => sum + (g.s.words?.length || 0), 0);
+      const paraWordShare = paraObj?.words?.length ? matchedWordsInPara / paraObj.words.length : 0;
+      const promoteWholeParagraph = Boolean(
+        paraObj && (
+          (group.length >= 2 && (group.length / totalParaSents) >= 0.6)
+          || paraWordShare >= 0.55
+        ),
+      );
       const isMergedBlock = group.length > 1 || promoteWholeParagraph;
       const passageStart = promoteWholeParagraph ? paraObj.start : first.s.start;
       const passageEnd = promoteWholeParagraph ? paraObj.end : last.s.end;
