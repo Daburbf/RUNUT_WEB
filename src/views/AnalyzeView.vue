@@ -284,12 +284,10 @@ watch(() => text.value, (val) => {
               type="checkbox"
               class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-[#FF3000]"
             />
-            <span>
-              Saya menyetujui pengiriman teks ke layanan AI untuk analisis pola tulisan. Riwayat dokumen disimpan sementara hingga <strong>30 hari</strong> dan dapat dihapus kapan saja melalui menu <strong>Riwayat</strong>.
-            </span>
+            <span>Setujui pemrosesan teks untuk analisis (riwayat maks. 30 hari).</span>
           </label>
           <p class="pl-6 font-mono text-[10px] uppercase tracking-wider text-black/55">
-            Info biaya: Ekspor/unduh dokumen revisi (.PDF/.DOCX/.TXT) memerlukan <strong>+1 token</strong> (hanya dipotong saat berkas tersimpan).
+            Unduh revisi &amp; laporan: <strong>1 token</strong>.
           </p>
         </div>
 
