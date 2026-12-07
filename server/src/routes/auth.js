@@ -19,6 +19,14 @@ const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
 
+function isAdminEmail(email) {
+  const admins = String(process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return admins.length > 0 && admins.includes(String(email || '').trim().toLowerCase());
+}
+
 export function publicUser(u, summary = null) {
   const balance = Math.max(0, Number(summary?.balance ?? u.token_balance) || 0);
   return {
@@ -28,6 +36,7 @@ export function publicUser(u, summary = null) {
     email_verified: u.email_verified !== false,
     has_password: Boolean(u.password_hash),
     auth_provider: u.auth_provider || 'local',
+    is_admin: isAdminEmail(u.email),
     token_balance: balance,
     total_purchased: Number(summary?.total_purchased || 0),
     total_used: Number(summary?.total_used || 0),

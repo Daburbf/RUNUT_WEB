@@ -19,6 +19,41 @@ const summary = ref({
 })
 const transactions = ref([])
 const recentDocs = ref([])
+const adminEmail = ref('')
+const adminAmount = ref(100)
+const adminBusy = ref(false)
+const adminNotice = ref('')
+const adminError = ref('')
+
+async function grantAdminTokens() {
+  adminError.value = ''
+  adminNotice.value = ''
+  const email = adminEmail.value.trim()
+  const amount = Number(adminAmount.value)
+  if (!email) {
+    adminError.value = 'Masukkan email akun tujuan.'
+    return
+  }
+  if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
+    adminError.value = 'Jumlah token harus 1–10.000.'
+    return
+  }
+  adminBusy.value = true
+  try {
+    const res = await api('/api/admin/tokens/grant', {
+      method: 'POST',
+      body: { email, amount },
+    })
+    adminNotice.value = `Berhasil menambah +${res.amount} token ke ${res.user.name} (${res.user.email}). Saldo sekarang: ${res.balance} token.`
+    if (res.user.email.toLowerCase() === String(auth.user?.email || '').toLowerCase()) {
+      await loadAccountData()
+    }
+  } catch (err) {
+    adminError.value = err.message || 'Gagal menambah token.'
+  } finally {
+    adminBusy.value = false
+  }
+}
 
 const fmtDate = (t) => (t ? new Date(t).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' }) : '-')
 
@@ -204,10 +239,44 @@ onMounted(loadAccountData)
               </router-link>
             </li>
           </ul>
-          <div v-else class="p-8 text-center">
+            <div v-else class="p-8 text-center">
             <p class="font-mono text-xs uppercase tracking-widest text-black/50">Belum ada dokumen yang dianalisis.</p>
             <BaseButton to="/analisis" size="sm" class="mt-4">Mulai Analisis</BaseButton>
           </div>
+        </BaseCard>
+
+        <!-- Panel Admin: Tambah Token Pengguna (hanya tampil untuk ADMIN_EMAILS) -->
+        <BaseCard v-if="auth.user?.is_admin">
+          <div class="border-b-2 border-black px-5 py-4">
+            <p class="font-mono text-[10px] uppercase tracking-widest text-[#FF3000]">Admin</p>
+            <h2 class="text-lg font-black uppercase tracking-tight">Tambah Token Pengguna</h2>
+          </div>
+          <form class="space-y-3 p-5" @submit.prevent="grantAdminTokens">
+            <div class="grid gap-3 sm:grid-cols-[1fr_140px]">
+              <input
+                v-model="adminEmail"
+                type="email"
+                required
+                placeholder="Email pengguna (mis. daniel@...)"
+                class="border-2 border-black bg-white px-3 py-2 text-sm"
+              />
+              <input
+                v-model.number="adminAmount"
+                type="number"
+                min="1"
+                max="10000"
+                required
+                class="border-2 border-black bg-white px-3 py-2 font-mono text-sm font-bold"
+              />
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <BaseButton type="submit" size="sm" variant="accent" :disabled="adminBusy">
+                {{ adminBusy ? 'Memproses...' : 'Tambah Token' }}
+              </BaseButton>
+              <p v-if="adminNotice" class="text-xs font-bold text-emerald-700">{{ adminNotice }}</p>
+              <p v-if="adminError" class="text-xs font-bold text-[#FF3000]">{{ adminError }}</p>
+            </div>
+          </form>
         </BaseCard>
       </div>
     </div>

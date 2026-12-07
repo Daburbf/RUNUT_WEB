@@ -31,7 +31,7 @@ import {
 import { paymentInfo } from './services/payments.js';
 import { TOKEN_PACKAGES, WORDS_PER_TOKEN, getTokenPricingInfo } from './services/tokens.js';
 import { startRetentionJob } from './services/retention.js';
-import { initStorage, closeStorage, healthCheck, storage } from './repositories/index.js';
+import { initStorage, closeStorage, healthCheck, storage, users as usersRepo, tokenTransactions as tokenTxRepo } from './repositories/index.js';
 import { getProviderInfo } from './services/aiProvider.js';
 import { getAiUsageSnapshot, fetchOpenRouterAccountLimits } from './services/aiQuota.js';
 import { getDocumentProcessingCapabilities } from './services/documentProcessor.js';
@@ -201,6 +201,55 @@ export function createApp() {
   app.patch('/api/documents/:id/issues', requireAuth, decideIssues);
   app.post('/api/documents/:id/restore', requireAuth, restoreOriginal);
   app.patch('/api/documents/:id/title', requireAuth, renameDocument);
+
+  app.post('/api/admin/tokens/grant', requireAuth, adminLimiter, async (req, res, next) => {
+    try {
+      const adminEmails = String(process.env.ADMIN_EMAILS || '')
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean);
+      if (adminEmails.length === 0) {
+        return res.status(403).json({ error: 'Akses admin dinonaktifkan: ADMIN_EMAILS belum dikonfigurasi.', code: 'ADMIN_NOT_CONFIGURED' });
+      }
+      if (!adminEmails.includes(String(req.user?.email || '').toLowerCase())) {
+        return res.status(403).json({ error: 'Akses hanya untuk admin.', code: 'ADMIN_ONLY' });
+      }
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const amount = Math.floor(Number(req.body?.amount));
+      const description = String(req.body?.description || 'Penambahan token oleh admin').trim().slice(0, 160);
+      if (!email || !/^\S+@\S+\.\S+$/.test(email)) {
+        return res.status(400).json({ error: 'Email pengguna tujuan tidak valid.', code: 'INVALID_EMAIL' });
+      }
+      if (!Number.isInteger(amount) || amount < 1 || amount > 10000) {
+        return res.status(400).json({ error: 'Jumlah token harus bilangan bulat antara 1 sampai 10.000.', code: 'INVALID_AMOUNT' });
+      }
+
+      const target = await usersRepo.findByEmail(email);
+      if (!target) {
+        return res.status(404).json({ error: `Akun dengan email ${email} tidak ditemukan.`, code: 'USER_NOT_FOUND' });
+      }
+
+      const result = await tokenTxRepo.credit({
+        user_id: target.id,
+        amount,
+        type: 'purchase',
+        description,
+        reference_type: 'admin_topup',
+        reference_id: req.user.id,
+        meta: { granted_by: req.user.email },
+      });
+
+      return res.json({
+        ok: true,
+        user: { id: target.id, name: target.name, email: target.email },
+        amount,
+        balance: result.balance,
+      });
+    } catch (err) {
+      return next(err);
+    }
+  });
 
   // ---- Pemantauan Kuota AI (Admin - fail-closed) ----
   app.get('/api/admin/ai-usage', requireAuth, adminLimiter, async (req, res) => {
