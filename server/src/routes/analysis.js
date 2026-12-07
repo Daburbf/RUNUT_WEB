@@ -413,7 +413,11 @@ export const createAnalysis = asyncHandler(async (req, res) => {
 
       const enableExternal = process.env.ENABLE_EXTERNAL_VERIFICATION === 'true';
       const verifyExternalCitations = req.body?.verify_citations === true || req.body?.verify_citations === 'true' || enableExternal;
-      const citationReport = await validateCitations(text, { verifyExternal: verifyExternalCitations });
+      const citationReport = await validateCitations(text, {
+        verifyExternal: verifyExternalCitations,
+        timeoutMs: 2500,
+        maxBudgetMs: 7000,
+      });
       const referenceTexts = parseReferenceTexts(req.body?.reference_texts);
       // Extract text from any user-uploaded reference source documents without modifying them
       for (const refFile of referenceFiles) {
@@ -432,7 +436,15 @@ export const createAnalysis = asyncHandler(async (req, res) => {
         }
       }
       const externalSources = verifyExternalCitations
-        ? await fetchAccessibleExternalSources(text, { citationSources: citationReport.accessible_sources || [] })
+        ? await Promise.race([
+            fetchAccessibleExternalSources(text, {
+              citationSources: citationReport.accessible_sources || [],
+              timeoutMs: 2500,
+              maxDocumentUrls: 3,
+              maxOpenAlexWorks: 2,
+            }),
+            new Promise((resolve) => setTimeout(() => resolve([]), 6000)),
+          ])
         : [];
       const similarityReport = analyzeSimilarity(text, {
         referenceTexts,

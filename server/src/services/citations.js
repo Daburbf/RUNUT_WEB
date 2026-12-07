@@ -538,7 +538,12 @@ async function searchExternalByBibliographicQuery(entry, fetchImpl, timeoutMs) {
   }
 }
 
-export async function validateCitations(text, { verifyExternal = false, fetchImpl = fetch, timeoutMs = 4500 } = {}) {
+export async function validateCitations(text, {
+  verifyExternal = false,
+  fetchImpl = fetch,
+  timeoutMs = 4500,
+  maxBudgetMs = 7000,
+} = {}) {
   const source = String(text || '');
   const bib = findBibliographySection(source);
   const bodyText = bib.found ? source.slice(0, bib.start) : source;
@@ -663,11 +668,14 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
   }
 
   const verifiedAbstractSources = [];
-  const bibliographyVerification = [];
+  const bibliographyVerification = new Array(bibEntries.length);
+  const perEntryDoiChecks = Array.from({ length: bibEntries.length }, () => []);
+  const MAX_NON_DOI_LOOKUPS = 12;
+  const deadline = Date.now() + maxBudgetMs;
+  const perReqTimeout = Math.min(timeoutMs, 2500);
   let nonDoiLookups = 0;
-  const MAX_NON_DOI_LOOKUPS = 15;
 
-  for (const entry of bibEntries) {
+  const processEntry = async (entry, idx) => {
     const citedInText = matchedBibIndices.has(entry.index);
     const usageNote = citedInText
       ? 'Digunakan dalam sitasi tubuh naskah.'
@@ -686,11 +694,16 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
       source_provider: null,
     };
 
+    const budgetRemaining = () => deadline - Date.now();
+
     if (entry.dois.length > 0) {
       for (const doi of entry.dois) {
-        if (verifyExternal) {
-          const check = await verifyDoiMetadata(doi, entry, { fetchImpl, timeoutMs });
-          doiChecks.push(check);
+        if (verifyExternal && budgetRemaining() > 300) {
+          const check = await verifyDoiMetadata(doi, entry, {
+            fetchImpl,
+            timeoutMs: Math.min(perReqTimeout, Math.max(400, budgetRemaining())),
+          });
+          perEntryDoiChecks[idx].push(check);
           if (check.mismatches?.length) {
             for (const m of check.mismatches) {
               metadataMismatches.push({
@@ -733,7 +746,7 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
             source_provider: check.source || null,
           };
         } else {
-          doiChecks.push({
+          perEntryDoiChecks[idx].push({
             doi,
             status: 'unverified',
             metadata_status: SOURCE_STATUS.UNVERIFIED,
@@ -745,9 +758,10 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
           });
         }
       }
-    } else if (verifyExternal && nonDoiLookups < MAX_NON_DOI_LOOKUPS) {
+    } else if (verifyExternal && nonDoiLookups < MAX_NON_DOI_LOOKUPS && budgetRemaining() > 300) {
       nonDoiLookups += 1;
-      const lookup = await searchExternalByBibliographicQuery(entry, fetchImpl, timeoutMs);
+      const reqTimeout = Math.min(perReqTimeout, Math.max(400, budgetRemaining()));
+      const lookup = await searchExternalByBibliographicQuery(entry, fetchImpl, reqTimeout);
       if (lookup.found) {
         const cmpStatus = lookup.comparison.status;
         entryVerification = {
@@ -761,10 +775,13 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
           matched_url: lookup.candidate.url || null,
           source_provider: lookup.source,
         };
-      } else if (entry.urls.length > 0) {
+      } else if (entry.urls.length > 0 && budgetRemaining() > 300) {
         // Validate the actual URL from the bibliography entry to confirm the journal/source exists online.
         const targetUrl = entry.urls[0];
-        const fetched = await fetchAndExtractSource(targetUrl, { fetchImpl, timeoutMs });
+        const fetched = await fetchAndExtractSource(targetUrl, {
+          fetchImpl,
+          timeoutMs: Math.min(perReqTimeout, Math.max(400, budgetRemaining())),
+        });
         if (fetched.ok) {
           const pageText = `${fetched.title || ''} ${fetched.text || ''}`.toLowerCase();
           const entryWords = entry.raw.toLowerCase().replace(URL_RE, ' ').replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => w.length > 4);
@@ -807,7 +824,23 @@ export async function validateCitations(text, { verifyExternal = false, fetchImp
       }
     }
 
-    bibliographyVerification.push(entryVerification);
+    bibliographyVerification[idx] = entryVerification;
+  };
+
+  // Verify bibliography entries concurrently (4 at a time) within maxBudgetMs so external lookups never stall analysis.
+  let nextIdx = 0;
+  const concurrency = Math.min(4, Math.max(1, bibEntries.length));
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (nextIdx < bibEntries.length) {
+        const current = nextIdx++;
+        await processEntry(bibEntries[current], current);
+      }
+    }),
+  );
+
+  for (const list of perEntryDoiChecks) {
+    doiChecks.push(...list);
   }
 
   const verifiedReferences = bibliographyVerification.filter(
