@@ -703,7 +703,7 @@ onBeforeUnmount(() => {
     <div class="mt-10 grid gap-6 lg:grid-cols-2">
       <BaseCard>
         <p class="border-b-2 border-black px-4 py-3 font-black uppercase tracking-tight">Riwayat Pembayaran Token</p>
-        <ul v-if="orders.length" class="divide-y-2 divide-black/10">
+        <ul v-if="orders.length" class="max-h-[420px] divide-y-2 divide-black/10 overflow-y-auto">
           <li v-for="o in orders" :key="o.order_id" class="flex flex-col gap-2.5 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0 flex-1">
               <p class="truncate font-bold uppercase tracking-wide">
@@ -743,7 +743,7 @@ onBeforeUnmount(() => {
 
       <BaseCard>
         <p class="border-b-2 border-black px-4 py-3 font-black uppercase tracking-tight">Riwayat Transaksi Token</p>
-        <ul v-if="ledger.length" class="divide-y-2 divide-black/10">
+        <ul v-if="ledger.length" class="max-h-[420px] divide-y-2 divide-black/10 overflow-y-auto">
           <li v-for="tx in ledger" :key="tx.id" class="flex items-center justify-between gap-3 px-4 py-3 text-sm">
             <div class="min-w-0 flex-1">
               <p class="truncate font-bold uppercase tracking-wide">{{ tx.description }}</p>
