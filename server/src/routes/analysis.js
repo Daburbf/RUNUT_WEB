@@ -60,12 +60,37 @@ function hasPdfMagic(buf) {
   return buf.length >= 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
 }
 
+function hasImageMagic(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 4) return false;
+  // PNG: 89 50 4E 47
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  // GIF: GIF8
+  if (buf.subarray(0, 4).toString('latin1') === 'GIF8') return true;
+  // BMP: BM
+  if (buf[0] === 0x42 && buf[1] === 0x4d) return true;
+  // WebP: RIFF....WEBP
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP') return true;
+  return false;
+}
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|bmp|heic|heif|tiff?|svg)$/i;
+
 export async function extractDocument(file) {
   const buf = file?.buffer;
   if (!Buffer.isBuffer(buf) || buf.length === 0) {
     throw new HttpError(400, 'File kosong atau tidak dapat dibaca.', { code: 'EMPTY_FILE' });
   }
   const name = (file.originalname || '').toLowerCase();
+  const isImage = IMAGE_EXT_RE.test(name) || /^image\//i.test(file.mimetype || '') || hasImageMagic(buf);
+  if (isImage) {
+    throw new HttpError(
+      415,
+      'File berupa foto atau gambar teks tidak dapat dianalisis. Unggah dokumen berisi teks asli (.DOCX, .PDF teks, atau .TXT) atau salin teksnya ke editor.',
+      { code: 'BAD_FILE_TYPE' },
+    );
+  }
   const isDocx = name.endsWith('.docx') || file.mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   const isLegacyDoc = (name.endsWith('.doc') && !name.endsWith('.docx')) || file.mimetype === 'application/msword';
   const isPdf = name.endsWith('.pdf') || file.mimetype === 'application/pdf';
@@ -224,11 +249,11 @@ export const estimateAnalysis = asyncHandler(async (req, res) => {
   text = (text || '').replace(/\r\n/g, '\n');
 
   if (req.file && !text.trim()) {
-    throw new HttpError(
-      400,
-      'File tidak menghasilkan teks yang bisa dibaca. Untuk PDF hasil pindai tanpa lapisan teks, salin teksnya secara manual lalu tempel di editor.',
-      { code: 'NO_TEXT' },
-    );
+    const ext = String(req.file.originalname || '').toLowerCase();
+    const msg = ext.endsWith('.docx') || ext.endsWith('.doc')
+      ? 'Dokumen Word ini tidak mengandung teks yang bisa dibaca (kemungkinan hanya berisi foto/gambar teks). Unggah dokumen berisi teks asli atau salin teksnya ke editor.'
+      : 'File tidak menghasilkan teks yang bisa dibaca (kemungkinan berisi foto/gambar teks atau hasil pindai). Unggah PDF berbasis teks asli, .DOCX, atau salin teksnya ke editor.';
+    throw new HttpError(400, msg, { code: 'NO_TEXT' });
   }
 
   const summary = await tokenTransactions.summaryByUser(req.user.id);
@@ -258,9 +283,13 @@ export const createAnalysis = asyncHandler(async (req, res) => {
   text = (text || '').replace(/\r\n/g, '\n');
 
   if (!text.trim()) {
-    throw new HttpError(400, mainFile
-      ? 'File tidak menghasilkan teks yang bisa dibaca. Untuk PDF hasil pindai tanpa lapisan teks, salin teksnya secara manual lalu tempel di editor.'
-      : 'Teks masih kosong.', { code: 'NO_TEXT' });
+    const ext = String(mainFile?.originalname || '').toLowerCase();
+    const emptyMsg = !mainFile
+      ? 'Teks masih kosong.'
+      : (ext.endsWith('.docx') || ext.endsWith('.doc')
+        ? 'Dokumen Word ini tidak mengandung teks yang bisa dibaca (kemungkinan hanya berisi foto/gambar teks). Unggah dokumen berisi teks asli atau salin teksnya ke editor.'
+        : 'File tidak menghasilkan teks yang bisa dibaca (kemungkinan berisi foto/gambar teks atau hasil pindai). Unggah PDF berbasis teks asli, .DOCX, atau salin teksnya ke editor.');
+    throw new HttpError(400, emptyMsg, { code: 'NO_TEXT' });
   }
   const words = countWords(text);
   if (words < MIN_ANALYSIS_WORDS) {

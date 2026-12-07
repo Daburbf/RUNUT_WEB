@@ -99,6 +99,10 @@ async function onFile(e) {
     error.value = 'Ukuran file melebihi batas maksimal 5 MB.'
     return
   }
+  if (/^image\//i.test(f.type || '') || /\.(jpe?g|png|webp|gif|bmp|heic|heif|tiff?|svg)$/i.test(f.name)) {
+    error.value = 'Foto atau file gambar teks tidak dapat dianalisis. Unggah dokumen berisi teks asli (.DOCX, .PDF teks, atau .TXT) atau salin teksnya langsung ke editor.'
+    return
+  }
   if (!/\.(txt|doc|docx|pdf)$/i.test(f.name)) {
     error.value = 'Format file tidak didukung. Gunakan .txt, .doc, .docx, atau .pdf (maksimal 5 MB).'
     return
@@ -124,6 +128,16 @@ async function onFile(e) {
     error.value = err.message || 'Gagal membaca isi file. Pastikan file tidak rusak.'
   } finally {
     extracting.value = false
+  }
+}
+
+function onPaste(e) {
+  const items = Array.from(e.clipboardData?.items || [])
+  const hasImage = items.some((it) => it.kind === 'file' && /^image\//i.test(it.type || ''))
+  const hasText = Boolean(e.clipboardData?.getData('text/plain')?.trim())
+  if (hasImage && !hasText) {
+    e.preventDefault()
+    error.value = 'Foto atau tangkapan layar teks tidak dapat ditempel ke editor. Salin teksnya dalam bentuk tulisan biasa atau unggah dokumen .DOCX/.PDF teks/.TXT.'
   }
 }
 
@@ -238,6 +252,7 @@ watch(() => text.value, (val) => {
           rows="14"
           placeholder="Tempel tulisanmu di sini atau klik 'Unggah File' di kanan atas..."
           class="w-full resize-y bg-transparent px-4 py-5 text-[15px] leading-8 focus:outline-none sm:px-6"
+          @paste="onPaste"
         ></textarea>
         <div v-if="extracting" class="absolute inset-0 flex items-center justify-center bg-white/90 font-mono text-xs font-bold uppercase tracking-widest">
           <i class="fa-solid fa-circle-notch fa-spin mr-2 text-[#FF3000]"></i>Mengekstrak teks dokumen...
