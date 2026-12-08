@@ -644,7 +644,12 @@ async function copyRevised() {
             <i class="fa-solid fa-check-double mr-1"></i>Terapkan Semua
           </button>
 
-          <details ref="dlEl" class="relative">
+          <details
+            ref="dlEl"
+            name="result-toolbar-menu"
+            class="relative"
+            @toggle="$event.target.open && moreEl && (moreEl.open = false)"
+          >
             <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 whitespace-nowrap border-2 border-black bg-black px-3.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#FF3000] hover:bg-[#FF3000]">
               <i class="fa-solid fa-download text-[10px]"></i>Unduh<i class="fa-solid fa-chevron-down text-[9px]"></i>
             </summary>
@@ -668,7 +673,7 @@ async function copyRevised() {
               <button
                 type="button"
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
-                @click="downloadAnalysisReport('pdf'); if (dlEl) dlEl.open = false"
+                @click="downloadAnalysisReport('pdf'); dlEl && (dlEl.open = false)"
               >
                 <span><i class="fa-regular fa-file-pdf mr-1.5 text-[#FF3000]"></i>Laporan PDF + Sorotan</span>
                 <span class="text-[#FF3000]">1 Token</span>
@@ -676,7 +681,7 @@ async function copyRevised() {
               <button
                 type="button"
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider last:border-b-0 hover:bg-black hover:text-white"
-                @click="downloadAnalysisReport('docx'); if (dlEl) dlEl.open = false"
+                @click="downloadAnalysisReport('docx'); dlEl && (dlEl.open = false)"
               >
                 <span><i class="fa-regular fa-file-word mr-1.5 text-blue-700"></i>Laporan DOCX</span>
                 <span class="text-[#FF3000]">1 Token</span>
@@ -685,7 +690,7 @@ async function copyRevised() {
                 v-if="preservation?.has_original_file"
                 type="button"
                 class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
-                @click="downloadAnalysisReport('annotated'); if (dlEl) dlEl.open = false"
+                @click="downloadAnalysisReport('annotated'); dlEl && (dlEl.open = false)"
               >
                 <span><i class="fa-solid fa-highlighter mr-1.5 text-amber-600"></i>Salinan Asli Beranotasi</span>
                 <span class="text-[#FF3000]">1 Token</span>
@@ -694,7 +699,12 @@ async function copyRevised() {
           </details>
 
           <!-- Menu Alat Tambahan -->
-          <details ref="moreEl" class="relative">
+          <details
+            ref="moreEl"
+            name="result-toolbar-menu"
+            class="relative"
+            @toggle="$event.target.open && dlEl && (dlEl.open = false)"
+          >
             <summary
               class="summary-plain swiss-snap flex h-9 w-9 cursor-pointer list-none items-center justify-center border-2 border-black bg-white text-xs text-black hover:bg-black hover:text-white"
               title="Menu fitur lainnya"
@@ -961,6 +971,12 @@ async function copyRevised() {
                     </li>
                   </ul>
                 </div>
+                <p
+                  v-else-if="citationReport"
+                  class="mt-3 border-t border-black/15 pt-3 text-xs text-black/55"
+                >
+                  Belum ada bagian Daftar Pustaka yang terdeteksi pada naskah ini. Sertakan bagian <strong>Daftar Pustaka</strong> atau <strong>References</strong> untuk memverifikasi tautan dan keberadaan setiap referensi secara otomatis.
+                </p>
               </div>
             </div>
 
