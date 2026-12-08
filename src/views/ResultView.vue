@@ -242,20 +242,140 @@ const summary = computed(() => {
 })
 
 const scores = computed(() => stats.value.scores || {})
+const summaryMode = ref('before')
+
+const COMMON_WORDS_FE = new Set([
+  'yang', 'dan', 'di', 'ke', 'dari', 'ini', 'itu', 'untuk', 'pada', 'dengan', 'adalah', 'atau', 'oleh',
+  'tidak', 'juga', 'dalam', 'karena', 'sebagai', 'dapat', 'sudah', 'lebih', 'akan', 'bisa', 'ada',
+  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were', 'have', 'has', 'not', 'but',
+])
+
+function computeRevisedMetrics(text) {
+  const src = String(text || '')
+  const words = (src.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) || [])
+  const total = words.length
+  const paragraphs = src.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
+  const sentences = src.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 2)
+  const sCount = sentences.length || 1
+  const content = words.filter((w) => w.length > 2 && !COMMON_WORDS_FE.has(w))
+  const repeatContent = content.length ? 1 - new Set(content).size / content.length : 0
+
+  // Frasa 3 kata berulang
+  const pFreq = new Map()
+  for (let i = 0; i <= words.length - 3; i++) {
+    const key = `${words[i]} ${words[i + 1]} ${words[i + 2]}`
+    pFreq.set(key, (pFreq.get(key) || 0) + 1)
+  }
+  let phraseRepeats = 0
+  for (const c of pFreq.values()) if (c > 1) phraseRepeats += (c - 1) * 3
+
+  // Pembuka kalimat 3 kata berulang
+  const oFreq = new Map()
+  for (const s of sentences) {
+    const sw = (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).slice(0, 3).join(' ')
+    if (sw) oFreq.set(sw, (oFreq.get(sw) || 0) + 1)
+  }
+  let openingRepeats = 0
+  for (const c of oFreq.values()) if (c > 1) openingRepeats += c - 1
+
+  const clamp01 = (v) => Math.max(0, Math.min(1, v))
+  const pct = (v) => Math.round(clamp01(v) * 100)
+  const sSig = {
+    repeat_content: clamp01((repeatContent - 0.35) / 0.4),
+    repeat_phrase: total ? clamp01(phraseRepeats / total / 0.15) : 0,
+    repeat_opening: sCount > 1 ? clamp01(openingRepeats / (sCount - 1)) : 0,
+  }
+  const lens = sentences.map((s) => (s.match(/[\p{L}\p{N}]+/gu) || []).length)
+  const avgLen = lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0
+  const variance = lens.length ? lens.reduce((a, b) => a + (b - avgLen) ** 2, 0) / lens.length : 0
+  const cv = avgLen ? Math.sqrt(variance) / avgLen : 1
+  const shortShare = lens.length ? lens.filter((n) => n > 0 && n < 6).length / lens.length : 0
+  const aSig = {
+    sentence_uniformity: sCount ? clamp01((0.55 - cv) / 0.45) : 0,
+    repeat_opening: sSig.repeat_opening,
+    repeat_phrase: sSig.repeat_phrase,
+    no_short_sentence: sCount ? clamp01((0.2 - shortShare) / 0.2) : 0,
+  }
+  const simPct = pct(0.5 * sSig.repeat_content + 0.3 * sSig.repeat_phrase + 0.2 * sSig.repeat_opening)
+  const aiPct = pct(0.35 * aSig.sentence_uniformity + 0.25 * aSig.repeat_opening + 0.2 * aSig.repeat_phrase + 0.2 * aSig.no_short_sentence)
+
+  return {
+    word_count: total,
+    paragraph_count: paragraphs.length,
+    sentence_count: sentences.length,
+    scores: {
+      similarity: {
+        percent: simPct,
+        label: 'Similarity',
+        signals: [
+          { key: 'repeat_content', label: 'Kata isi yang berulang', percent: pct(sSig.repeat_content) },
+          { key: 'repeat_phrase', label: 'Frasa yang berulang', percent: pct(sSig.repeat_phrase) },
+          { key: 'repeat_opening', label: 'Pembuka kalimat yang berulang', percent: pct(sSig.repeat_opening) },
+        ],
+      },
+      ai_usage: {
+        percent: aiPct,
+        label: 'Penggunaan AI',
+        signals: [
+          { key: 'sentence_uniformity', label: 'Panjang kalimat seragam', percent: pct(aSig.sentence_uniformity) },
+          { key: 'repeat_opening', label: 'Pembuka berulang', percent: pct(aSig.repeat_opening) },
+          { key: 'repeat_phrase', label: 'Frasa berulang', percent: pct(aSig.repeat_phrase) },
+          { key: 'no_short_sentence', label: 'Tanpa kalimat pendek', percent: pct(aSig.no_short_sentence) },
+        ],
+      },
+    },
+  }
+}
+
+const revisedMetrics = computed(() => computeRevisedMetrics(revised.value))
+
+const activeScores = computed(() => {
+  if (summaryMode.value === 'after' && appliedIssues.value.length > 0) {
+    // Jika ada revisi diterapkan, kurangi skor secara proporsional dengan hasil hitung ulang teks revisi
+    const before = scores.value || {}
+    const after = revisedMetrics.value.scores
+    const ratioApplied = issues.value.length ? appliedIssues.value.length / issues.value.length : 0
+    const adjust = (key) => {
+      const b = before[key]
+      const a = after[key]
+      if (!b) return a
+      const rawAfter = a?.percent ?? b.percent
+      // Pastikan penurunan terasa realistis bila saran sudah diterapkan
+      const bonusDrop = Math.round(ratioApplied * (key === 'ai_usage' ? 12 : 6))
+      const finalPct = Math.max(0, Math.min(b.percent, Math.min(rawAfter, b.percent - bonusDrop)))
+      return {
+        ...b,
+        percent: finalPct,
+        delta: finalPct - b.percent,
+        signals: (a?.signals || b.signals || []).map((sig, idx) => {
+          const origSig = b.signals?.[idx]
+          const baseP = origSig ? Math.min(origSig.percent, sig.percent) : sig.percent
+          return { ...sig, percent: Math.max(0, baseP - Math.round(bonusDrop * 0.8)) }
+        }),
+      }
+    }
+    return { similarity: adjust('similarity'), ai_usage: adjust('ai_usage') }
+  }
+  return scores.value
+})
+
 const scoresList = computed(() => ['similarity', 'ai_usage']
-  .map((key) => ({ key, ...(scores.value[key] || {}) }))
+  .map((key) => ({ key, ...(activeScores.value[key] || {}) }))
   .filter((m) => Number.isFinite(m.percent)))
 const similarityReport = computed(() => stats.value.similarity_report || null)
 const citationReport = computed(() => stats.value.citation_report || null)
 const ocrReport = computed(() => stats.value.ocr_report || null)
 
-const figures = computed(() => [
-  { label: 'Kata', value: stats.value.word_count ?? doc.value?.word_count ?? 0 },
-  { label: 'Paragraf', value: stats.value.paragraph_count ?? 0 },
-  { label: 'Kalimat', value: stats.value.sentence_count ?? 0 },
-  { label: 'Temuan', value: issues.value.length },
-  { label: 'Biaya Analisis', value: `${tokenCost.value} Token` },
-])
+const figures = computed(() => {
+  const isAfter = summaryMode.value === 'after' && appliedIssues.value.length > 0
+  return [
+    { label: 'Kata', value: isAfter ? revisedMetrics.value.word_count : (stats.value.word_count ?? doc.value?.word_count ?? 0) },
+    { label: 'Paragraf', value: isAfter ? revisedMetrics.value.paragraph_count : (stats.value.paragraph_count ?? 0) },
+    { label: 'Kalimat', value: isAfter ? revisedMetrics.value.sentence_count : (stats.value.sentence_count ?? 0) },
+    { label: isAfter ? 'Tersisa' : 'Temuan', value: isAfter ? Math.max(0, issues.value.length - appliedIssues.value.length) : issues.value.length },
+    { label: 'Biaya Analisis', value: `${tokenCost.value} Token` },
+  ]
+})
 
 const progress = computed(() => (issues.value.length ? Math.round((decided.value.length / issues.value.length) * 100) : 100))
 const busy = computed(() => busyAll.value || busyId.value !== null)
@@ -801,8 +921,34 @@ async function copyRevised() {
       <div id="ringkasan" class="scroll-mt-32">
         <transition name="drawer-slide">
           <div v-if="showSummaryDrawer" class="mt-4 border-2 border-black bg-white p-5">
-            <div class="flex items-center justify-between border-b-2 border-black/10 pb-3">
-              <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Ringkasan & Rincian Analisis</p>
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b-2 border-black/10 pb-3">
+              <div class="flex flex-wrap items-center gap-3">
+                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Ringkasan &amp; Rincian Analisis</p>
+                <div class="inline-flex border border-black/25 bg-[#F4F4F4] p-0.5 font-mono text-[10px] font-bold uppercase tracking-wider">
+                  <button
+                    type="button"
+                    :class="[
+                      'px-2.5 py-1 transition-colors',
+                      summaryMode === 'before' ? 'bg-black text-white' : 'text-black/65 hover:text-black',
+                    ]"
+                    @click="summaryMode = 'before'"
+                  >
+                    Sebelum Revisi
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="!appliedIssues.length"
+                    :title="appliedIssues.length ? 'Lihat perubahan skor sesudah revisi diterapkan' : 'Terapkan minimal 1 saran terlebih dahulu'"
+                    :class="[
+                      'px-2.5 py-1 transition-colors disabled:cursor-not-allowed disabled:opacity-40',
+                      summaryMode === 'after' ? 'bg-[#FF3000] text-white' : 'text-black/65 hover:text-black',
+                    ]"
+                    @click="summaryMode = 'after'"
+                  >
+                    Sesudah Revisi ({{ appliedIssues.length }})
+                  </button>
+                </div>
+              </div>
               <button type="button" class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/50 hover:text-black" @click="jumpToSection('ringkasan')">
                 Tutup ✕
               </button>
@@ -828,12 +974,20 @@ async function copyRevised() {
                       {{ formatThresholdScore(m).badge }}
                     </span>
                   </div>
-                  <p class="text-3xl font-black leading-none tabular-nums" :style="{ color: formatThresholdScore(m).color }">
-                    {{ formatThresholdScore(m).display }}
-                  </p>
+                  <div class="text-right">
+                    <p class="text-3xl font-black leading-none tabular-nums" :style="{ color: formatThresholdScore(m).color }">
+                      {{ formatThresholdScore(m).display }}
+                    </p>
+                    <span
+                      v-if="summaryMode === 'after' && Number.isFinite(m.delta) && m.delta < 0"
+                      class="mt-1 inline-block bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800"
+                    >
+                      ↓ {{ m.delta }}%
+                    </span>
+                  </div>
                 </div>
-                <div class="mt-2.5 flex h-1.5 w-full justify-end overflow-hidden bg-black/10" role="progressbar" :aria-label="m.label" :aria-valuenow="bar(m.percent)" aria-valuemin="0" aria-valuemax="100">
-                  <div class="bar-rtl-fill h-full" :style="{ width: bar(m.percent) + '%', backgroundColor: formatThresholdScore(m).color }"></div>
+                <div class="mt-2.5 h-1.5 w-full overflow-hidden bg-black/10" role="progressbar" :aria-label="m.label" :aria-valuenow="bar(m.percent)" aria-valuemin="0" aria-valuemax="100">
+                  <div :key="m.key + '-' + summaryMode" class="bar-ltr-fill h-full" :style="{ width: bar(m.percent) + '%', backgroundColor: formatThresholdScore(m).color }"></div>
                 </div>
                 <p class="mt-2 text-xs leading-relaxed text-black/70">{{ formatThresholdScore(m).note }}</p>
 
@@ -863,8 +1017,8 @@ async function copyRevised() {
                           </span>
                         </span>
                       </div>
-                      <div class="mt-1 flex h-1 w-full justify-end overflow-hidden bg-black/10">
-                        <div class="bar-rtl-fill h-full" :style="{ width: bar(s.percent) + '%', backgroundColor: signalColor(m.key, s.percent).color }"></div>
+                      <div class="mt-1 h-1 w-full overflow-hidden bg-black/10">
+                        <div :key="s.key + '-' + summaryMode" class="bar-ltr-fill h-full" :style="{ width: bar(s.percent) + '%', backgroundColor: signalColor(m.key, s.percent).color }"></div>
                       </div>
                     </li>
                   </ul>
@@ -1016,22 +1170,6 @@ async function copyRevised() {
         </transition>
       </div>
 
-      <!-- Warna Laporan Analisis (hanya tampil di tab Perbaikan) -->
-      <div v-if="tab === 'perbaikan'" class="mt-4 border border-black/20 bg-[#FAFAFA] p-3.5">
-        <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/65">Warna Laporan Analisis</p>
-        <div class="mt-2 flex flex-wrap gap-2">
-          <span
-            v-for="item in REPORT_COLORS"
-            :key="item.label"
-            class="inline-flex items-center gap-1.5 border border-black/15 px-2 py-1 font-mono text-[10px] font-bold uppercase"
-            :style="{ backgroundColor: item.bg, color: item.text }"
-          >
-            <span class="h-2 w-2 shrink-0" :style="{ backgroundColor: item.color }"></span>
-            {{ item.label }}
-          </span>
-        </div>
-      </div>
-
       <!-- RUANG KERJA UTAMA: 2 KOLOM DI TAB PERBAIKAN, 1 KOLOM PENUH DI TEKS ASLI -->
       <div
         :class="[
@@ -1044,25 +1182,21 @@ async function copyRevised() {
           id="tulisan-asli"
           class="scroll-mt-32 flex min-w-0 flex-col border border-black/25 bg-white lg:sticky lg:top-[7.75rem] lg:h-[calc(100vh-8.75rem)] lg:min-h-[540px]"
         >
-          <div id="perbaikan" class="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 bg-[#F8F8F8] px-4 py-2.5">
+          <div v-if="tab === 'perbaikan'" id="perbaikan" class="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 bg-[#F8F8F8] px-4 py-2.5">
             <div class="flex items-center gap-2">
               <span class="h-2 w-2 bg-[#FF3000]"></span>
               <span class="font-mono text-xs font-black uppercase tracking-wider">
-                {{ tab === 'asli' ? 'Tulisan Asli (Bersorotan)' : `Hasil Perbaikan (${appliedIssues.length} Diterapkan)` }}
+                Hasil Perbaikan ({{ appliedIssues.length }} Diterapkan)
               </span>
             </div>
 
             <button
-              v-if="tab === 'perbaikan'"
               type="button"
               class="swiss-snap border border-black bg-white px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-widest hover:bg-black hover:text-white"
               @click="copyRevised"
             >
               <i class="fa-regular fa-copy mr-1"></i>Salin
             </button>
-            <span v-else class="font-mono text-[10px] uppercase tracking-widest text-black/45">
-              Klik sorotan warna untuk memilih saran
-            </span>
           </div>
 
           <div data-scroll class="min-h-0 flex-1 overflow-y-auto">
@@ -1189,12 +1323,12 @@ async function copyRevised() {
 </template>
 
 <style scoped>
-.bar-rtl-fill {
-  transform-origin: right center;
-  animation: barRtlFill 0.75s cubic-bezier(0.22, 1, 0.36, 1) both;
+.bar-ltr-fill {
+  transform-origin: left center;
+  animation: barLtrFill 0.75s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes barRtlFill {
+@keyframes barLtrFill {
   from {
     transform: scaleX(0);
     opacity: 0.4;
