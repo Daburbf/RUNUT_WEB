@@ -422,7 +422,10 @@ async function discoverLiveGeminiModels({ apiKey, baseUrl, fetchImpl = fetch, no
       signal: controller.signal,
     });
     if (!res?.ok) return [];
-    const data = await res.json().catch(() => null);
+    const rawBody = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+    const data = rawBody
+      ? parseChatCompletionBody(rawBody)
+      : (typeof res.json === 'function' ? await res.json().catch(() => null) : null);
     const list = Array.isArray(data?.data) ? data.data : [];
     const ids = list
       .map((item) => String(item?.id || '').replace(/^models\//, '').trim())
@@ -566,20 +569,69 @@ export function getProviderInfo(env = process.env) {
   };
 }
 
+function recoverTruncatedIssuesJson(text) {
+  const m = /"issues"\s*:\s*\[/.exec(text);
+  if (!m) return null;
+  let i = m.index + m[0].length;
+  const recovered = [];
+  while (i < text.length) {
+    while (i < text.length && /[\s,]/.test(text[i])) i++;
+    if (i >= text.length || text[i] === ']') break;
+    if (text[i] !== '{') break;
+    const objStart = i;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    let objEnd = -1;
+    for (; i < text.length; i++) {
+      const ch = text[i];
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+      } else if (ch === '"') {
+        inStr = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          objEnd = i;
+          i += 1;
+          break;
+        }
+      }
+    }
+    if (objEnd === -1) break;
+    try {
+      const item = JSON.parse(text.slice(objStart, objEnd + 1));
+      if (item && typeof item === 'object') recovered.push(item);
+    } catch {
+      break;
+    }
+  }
+  return recovered.length > 0 ? { issues: recovered, _recovered_truncated: true } : null;
+}
+
 export function extractJson(raw) {
   const text = String(raw || '')
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim();
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) {
+  if (start === -1) {
     throw new AiError('Respons model tidak memuat JSON.', { code: 'AI_BAD_JSON', retryable: true });
   }
-  try {
-    return JSON.parse(text.slice(start, end + 1));
-  } catch {
-    throw new AiError('Respons model bukan JSON valid.', { code: 'AI_BAD_JSON', retryable: true });
+  if (end > start) {
+    try {
+      return JSON.parse(text.slice(start, end + 1));
+    } catch {
+      // Lanjut ke pemulihan array issues bila output terpotong di tengah oleh batas proxy.
+    }
   }
+  const recovered = recoverTruncatedIssuesJson(text.slice(start));
+  if (recovered) return recovered;
+  throw new AiError('Respons model bukan JSON valid.', { code: 'AI_BAD_JSON', retryable: true });
 }
 
 async function postJson(url, { headers, body, timeoutMs, fetchImpl = fetch }) {
@@ -763,6 +815,47 @@ export function calibrateIssues(parsed, text) {
   return parsed;
 }
 
+function parseChatCompletionBody(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Beberapa proxy OpenAI-compatible (mis. api.siboi.dev) mengembalikan SSE chunks
+    // meskipun stream tidak diminta. Rakit kembali delta.content secara transparan.
+    if (!/(^|\n)data:\s*/.test(text)) return null;
+    let content = '';
+    let finishReason = null;
+    let usage = null;
+    let model = null;
+    let parsedAny = false;
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === '[DONE]') continue;
+      try {
+        const chunk = JSON.parse(payload);
+        parsedAny = true;
+        if (chunk?.model) model = chunk.model;
+        if (chunk?.usage) usage = chunk.usage;
+        const choice = chunk?.choices?.[0];
+        if (typeof choice?.delta?.content === 'string') content += choice.delta.content;
+        else if (typeof choice?.message?.content === 'string') content += choice.message.content;
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+      } catch {
+        // Abaikan baris SSE yang bukan JSON valid
+      }
+    }
+    if (!parsedAny) return null;
+    return {
+      model,
+      usage,
+      choices: [{ message: { content }, finish_reason: finishReason }],
+    };
+  }
+}
+
 async function invokeSingleProvider(cfg, {
   systemPrompt,
   userPrompt,
@@ -860,7 +953,10 @@ async function invokeSingleProvider(cfg, {
       throw aiErr;
     }
 
-    const data = await res.json().catch(() => null);
+    const rawBody = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
+    const data = rawBody
+      ? parseChatCompletionBody(rawBody)
+      : (typeof res.json === 'function' ? await res.json().catch(() => null) : null);
     const choice = data?.choices?.[0];
     const content = choice?.message?.content;
     if (choice?.finish_reason === 'length') {
