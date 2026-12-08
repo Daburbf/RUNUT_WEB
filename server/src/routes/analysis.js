@@ -462,8 +462,12 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       const parallelLimit = Number(process.env.AI_PARALLEL) || (process.env.VERCEL ? 6 : AI_PARALLEL);
       const chunks = splitForAi(text, chunkChars);
       const startedAt = Date.now();
+      // Pengaman batas waktu keras: pada Vercel (batas 60 dtk), hentikan analisis di 46 dtk
+      // agar blok catch sempat menjalankan auto-refund token ke database sebelum proses dimatikan paksa.
+      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 46000 : 180000);
 
-      const results = await mapLimit(chunks, parallelLimit, async (chunk) => {
+      let deadlineTimer = null;
+      const runChunks = mapLimit(chunks, parallelLimit, async (chunk) => {
         try {
           const out = await analyzeWithProvider(chunk.text, {
             maxIssues: AI_MAX_ISSUES,
@@ -479,6 +483,22 @@ export const createAnalysis = asyncHandler(async (req, res) => {
         } catch (err) {
           return { chunk, error: err };
         }
+      });
+
+      const results = await Promise.race([
+        runChunks,
+        new Promise((_, reject) => {
+          deadlineTimer = setTimeout(() => {
+            reject(new HttpError(
+              504,
+              'Analisis melewati batas waktu server. Token Anda telah dikembalikan penuh, silakan coba lagi.',
+              { code: 'AI_TIMEOUT', retryable: true },
+            ));
+          }, hardDeadlineMs);
+          deadlineTimer.unref?.();
+        }),
+      ]).finally(() => {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
       });
 
       const failures = results.filter((r) => r.error);
