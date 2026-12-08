@@ -635,7 +635,7 @@ async function copyRevised() {
         <!-- Kanan: Tombol Utama + Dropdown Unduh Terpadu + Menu Lainnya -->
         <div class="flex shrink-0 items-center gap-2 xl:justify-self-end">
           <button
-            v-if="activeSafeIssues.length"
+            v-if="activeSafeIssues.length && tab === 'perbaikan'"
             type="button"
             :disabled="busy"
             class="swiss-snap min-h-[36px] whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
@@ -832,8 +832,8 @@ async function copyRevised() {
                     {{ formatThresholdScore(m).display }}
                   </p>
                 </div>
-                <div class="mt-2.5 h-1.5 w-full bg-black/10" role="progressbar" :aria-label="m.label" :aria-valuenow="bar(m.percent)" aria-valuemin="0" aria-valuemax="100">
-                  <div class="h-full" :style="{ width: bar(m.percent) + '%', backgroundColor: formatThresholdScore(m).color }"></div>
+                <div class="mt-2.5 flex h-1.5 w-full justify-end overflow-hidden bg-black/10" role="progressbar" :aria-label="m.label" :aria-valuenow="bar(m.percent)" aria-valuemin="0" aria-valuemax="100">
+                  <div class="bar-rtl-fill h-full" :style="{ width: bar(m.percent) + '%', backgroundColor: formatThresholdScore(m).color }"></div>
                 </div>
                 <p class="mt-2 text-xs leading-relaxed text-black/70">{{ formatThresholdScore(m).note }}</p>
 
@@ -863,8 +863,8 @@ async function copyRevised() {
                           </span>
                         </span>
                       </div>
-                      <div class="mt-1 h-1 w-full bg-black/10">
-                        <div class="h-full" :style="{ width: bar(s.percent) + '%', backgroundColor: signalColor(m.key, s.percent).color }"></div>
+                      <div class="mt-1 flex h-1 w-full justify-end overflow-hidden bg-black/10">
+                        <div class="bar-rtl-fill h-full" :style="{ width: bar(s.percent) + '%', backgroundColor: signalColor(m.key, s.percent).color }"></div>
                       </div>
                     </li>
                   </ul>
@@ -979,22 +979,6 @@ async function copyRevised() {
                 </p>
               </div>
             </div>
-
-            <!-- Warna Laporan Analisis -->
-            <div class="mt-4 border border-black/20 bg-[#FAFAFA] p-3.5">
-              <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/65">Warna Laporan Analisis</p>
-              <div class="mt-2 flex flex-wrap gap-2">
-                <span
-                  v-for="item in REPORT_COLORS"
-                  :key="item.label"
-                  class="inline-flex items-center gap-1.5 border border-black/15 px-2 py-1 font-mono text-[10px] font-bold uppercase"
-                  :style="{ backgroundColor: item.bg, color: item.text }"
-                >
-                  <span class="h-2 w-2 shrink-0" :style="{ backgroundColor: item.color }"></span>
-                  {{ item.label }}
-                </span>
-              </div>
-            </div>
           </div>
         </transition>
       </div>
@@ -1032,8 +1016,29 @@ async function copyRevised() {
         </transition>
       </div>
 
-      <!-- RUANG KERJA UTAMA: 2 KOLOM BERSIH (DOKUMEN DI KIRI, TEMUAN DI KANAN) -->
-      <div class="mt-4 grid gap-5 lg:grid-cols-[minmax(0,1.65fr)_minmax(350px,1fr)] lg:items-start">
+      <!-- Warna Laporan Analisis (hanya tampil di tab Perbaikan) -->
+      <div v-if="tab === 'perbaikan'" class="mt-4 border border-black/20 bg-[#FAFAFA] p-3.5">
+        <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/65">Warna Laporan Analisis</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <span
+            v-for="item in REPORT_COLORS"
+            :key="item.label"
+            class="inline-flex items-center gap-1.5 border border-black/15 px-2 py-1 font-mono text-[10px] font-bold uppercase"
+            :style="{ backgroundColor: item.bg, color: item.text }"
+          >
+            <span class="h-2 w-2 shrink-0" :style="{ backgroundColor: item.color }"></span>
+            {{ item.label }}
+          </span>
+        </div>
+      </div>
+
+      <!-- RUANG KERJA UTAMA: 2 KOLOM DI TAB PERBAIKAN, 1 KOLOM PENUH DI TEKS ASLI -->
+      <div
+        :class="[
+          'mt-4 grid gap-5 lg:items-start',
+          tab === 'perbaikan' ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(350px,1fr)]' : 'grid-cols-1',
+        ]"
+      >
         <!-- Kolom Kiri: Pembaca Dokumen (Teks Asli Bersorotan / Hasil Perbaikan) -->
         <div
           id="tulisan-asli"
@@ -1087,8 +1092,9 @@ async function copyRevised() {
           </div>
         </div>
 
-        <!-- Kolom Kanan: Panel Temuan -->
+        <!-- Kolom Kanan: Panel Temuan (hanya tampil di tab Perbaikan) -->
         <aside
+          v-if="tab === 'perbaikan'"
           id="temuan"
           :class="[
             'scroll-mt-32 flex min-w-0 flex-col border bg-white transition-colors duration-300 lg:sticky lg:top-[7.75rem] lg:h-[calc(100vh-8.75rem)] lg:min-h-[540px]',
@@ -1181,3 +1187,21 @@ async function copyRevised() {
     </section>
   </div>
 </template>
+
+<style scoped>
+.bar-rtl-fill {
+  transform-origin: right center;
+  animation: barRtlFill 0.75s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes barRtlFill {
+  from {
+    transform: scaleX(0);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleX(1);
+    opacity: 1;
+  }
+}
+</style>
