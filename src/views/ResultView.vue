@@ -632,38 +632,51 @@ async function copyRevised() {
           </button>
         </nav>
 
-        <!-- Kanan: Tombol Utama + Menu Fitur Lainnya + Dropdown Unduh -->
-        <div class="flex flex-wrap items-center gap-2 xl:justify-self-end">
+        <!-- Kanan: Tombol Utama + Dropdown Unduh Terpadu + Menu Lainnya -->
+        <div class="flex shrink-0 items-center gap-2 xl:justify-self-end">
           <button
             v-if="activeSafeIssues.length"
             type="button"
             :disabled="busy"
-            class="swiss-snap min-h-[36px] border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
+            class="swiss-snap min-h-[36px] whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
             @click="acceptAll"
           >
             <i class="fa-solid fa-check-double mr-1"></i>Terapkan Semua
           </button>
 
-          <details ref="reportEl" class="relative">
-            <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 border-2 border-black bg-white px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-black hover:bg-black hover:text-white">
-              <i class="fa-solid fa-file-shield text-[10px] text-[#FF3000]"></i>Laporan Analisis (-1 Token)<i class="fa-solid fa-chevron-down text-[9px]"></i>
+          <details ref="dlEl" class="relative">
+            <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 whitespace-nowrap border-2 border-black bg-black px-3.5 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#FF3000] hover:bg-[#FF3000]">
+              <i class="fa-solid fa-download text-[10px]"></i>Unduh<i class="fa-solid fa-chevron-down text-[9px]"></i>
             </summary>
             <div class="absolute right-0 z-40 mt-1 w-64 border-2 border-black bg-white">
               <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
-                Ringkasan &amp; Template Beranotasi · 1 Token
+                Dokumen Revisi · 1 Token
+              </div>
+              <button
+                v-for="f in ['pdf', 'docx', 'txt']"
+                :key="f"
+                type="button"
+                class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-widest hover:bg-black hover:text-white"
+                @click="download(f)"
+              >
+                <span>Format .{{ f.toUpperCase() }}</span>
+                <span class="text-[#FF3000]">1 Token</span>
+              </button>
+              <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
+                Laporan Analisis · 1 Token
               </div>
               <button
                 type="button"
-                class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
-                @click="downloadAnalysisReport('pdf')"
+                class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
+                @click="downloadAnalysisReport('pdf'); if (dlEl) dlEl.open = false"
               >
                 <span><i class="fa-regular fa-file-pdf mr-1.5 text-[#FF3000]"></i>Laporan PDF + Sorotan</span>
                 <span class="text-[#FF3000]">1 Token</span>
               </button>
               <button
                 type="button"
-                class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
-                @click="downloadAnalysisReport('docx')"
+                class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider last:border-b-0 hover:bg-black hover:text-white"
+                @click="downloadAnalysisReport('docx'); if (dlEl) dlEl.open = false"
               >
                 <span><i class="fa-regular fa-file-word mr-1.5 text-blue-700"></i>Laporan DOCX</span>
                 <span class="text-[#FF3000]">1 Token</span>
@@ -671,31 +684,10 @@ async function copyRevised() {
               <button
                 v-if="preservation?.has_original_file"
                 type="button"
-                class="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
-                @click="downloadAnalysisReport('annotated')"
+                class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
+                @click="downloadAnalysisReport('annotated'); if (dlEl) dlEl.open = false"
               >
                 <span><i class="fa-solid fa-highlighter mr-1.5 text-amber-600"></i>Salinan Asli Beranotasi</span>
-                <span class="text-[#FF3000]">1 Token</span>
-              </button>
-            </div>
-          </details>
-
-          <details ref="dlEl" class="relative">
-            <summary class="summary-plain swiss-snap flex min-h-[36px] cursor-pointer list-none items-center gap-1.5 border-2 border-black bg-black px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-[#FF3000] hover:bg-[#FF3000]">
-              <i class="fa-solid fa-download text-[10px]"></i>Unduh Revisi (-1 Token)<i class="fa-solid fa-chevron-down text-[9px]"></i>
-            </summary>
-            <div class="absolute right-0 z-40 mt-1 w-56 border-2 border-black bg-white">
-              <div class="border-b border-black/10 bg-[#F2F2F2] px-3 py-1.5 font-mono text-[10px] uppercase tracking-wider text-black/55">
-                Dokumen Bersih Siap Kumpul · 1 Token
-              </div>
-              <button
-                v-for="f in ['pdf', 'docx', 'txt']"
-                :key="f"
-                type="button"
-                class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2.5 text-left font-mono text-[11px] font-bold uppercase tracking-widest last:border-b-0 hover:bg-black hover:text-white"
-                @click="download(f)"
-              >
-                <span>Format .{{ f.toUpperCase() }}</span>
                 <span class="text-[#FF3000]">1 Token</span>
               </button>
             </div>
