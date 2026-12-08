@@ -755,7 +755,7 @@ async function copyRevised() {
         <!-- Kanan: Tombol Utama + Dropdown Unduh Terpadu + Menu Lainnya -->
         <div class="flex shrink-0 items-center gap-2 xl:justify-self-end">
           <button
-            v-if="activeSafeIssues.length && tab === 'perbaikan'"
+            v-if="activeSafeIssues.length && activeSection === 'perbaikan'"
             type="button"
             :disabled="busy"
             class="swiss-snap min-h-[36px] whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
@@ -1170,8 +1170,25 @@ async function copyRevised() {
         </transition>
       </div>
 
-      <!-- RUANG KERJA UTAMA: 2 KOLOM DI TAB PERBAIKAN, 1 KOLOM PENUH DI TEKS ASLI -->
+      <!-- Warna Laporan Analisis (tampil di tab Teks Asli & Perbaikan, disembunyikan di Ringkasan) -->
+      <div v-if="activeSection !== 'ringkasan'" class="mt-4 border border-black/20 bg-[#FAFAFA] p-3.5">
+        <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/65">Warna Laporan Analisis</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <span
+            v-for="item in REPORT_COLORS"
+            :key="item.label"
+            class="inline-flex items-center gap-1.5 border border-black/15 px-2 py-1 font-mono text-[10px] font-bold uppercase"
+            :style="{ backgroundColor: item.bg, color: item.text }"
+          >
+            <span class="h-2 w-2 shrink-0" :style="{ backgroundColor: item.color }"></span>
+            {{ item.label }}
+          </span>
+        </div>
+      </div>
+
+      <!-- RUANG KERJA UTAMA: HANYA TAMPIL DI TEKS ASLI & PERBAIKAN (DISEMBUNYIKAN DI RINGKASAN) -->
       <div
+        v-if="activeSection !== 'ringkasan'"
         :class="[
           'mt-4 grid gap-5 lg:items-start',
           tab === 'perbaikan' ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(350px,1fr)]' : 'grid-cols-1',
