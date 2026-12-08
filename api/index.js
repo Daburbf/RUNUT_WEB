@@ -16,6 +16,8 @@ if (process.env.VERCEL) {
   process.env.COOKIE_SAME_SITE = process.env.COOKIE_SAME_SITE || 'lax';
   process.env.MIDTRANS_IS_PRODUCTION = 'false';
   process.env.STRICT_FREE_AI_ONLY = process.env.STRICT_FREE_AI_ONLY || 'true';
+  process.env.AI_TIMEOUT_MS = process.env.AI_TIMEOUT_MS || '38000';
+  process.env.AI_MAX_RETRIES_PER_PROVIDER = process.env.AI_MAX_RETRIES_PER_PROVIDER || '0';
   if (!process.env.FRONTEND_URL && process.env.VERCEL_URL) {
     process.env.FRONTEND_URL = `https://${process.env.VERCEL_URL}`;
   }

@@ -458,10 +458,12 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       });
 
       const evidence = buildEvidenceBrief(stats, similarityReport);
-      const chunks = splitForAi(text);
+      const chunkChars = Number(process.env.AI_CHUNK_CHARS) || (process.env.VERCEL ? 6000 : undefined);
+      const parallelLimit = Number(process.env.AI_PARALLEL) || (process.env.VERCEL ? 6 : AI_PARALLEL);
+      const chunks = splitForAi(text, chunkChars);
       const startedAt = Date.now();
 
-      const results = await mapLimit(chunks, AI_PARALLEL, async (chunk) => {
+      const results = await mapLimit(chunks, parallelLimit, async (chunk) => {
         try {
           const out = await analyzeWithProvider(chunk.text, {
             maxIssues: AI_MAX_ISSUES,

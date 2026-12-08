@@ -873,9 +873,9 @@ async function invokeSingleProvider(cfg, {
     headers['X-Title'] = 'Runut AI Writing Analysis';
   }
 
-  // Never retry failed requests on OpenRouter, Token Harbor, or BeatAPI on the same model
-  // to avoid burning shared free allowance or triggering ambiguous paid-path retries.
-  const effectiveMaxRetries = ['openrouter', 'tokenharbor', 'beatapi'].includes(cfg.provider)
+  // Never retry failed requests on OpenRouter, Token Harbor, BeatAPI, or Vercel serverless
+  // on the same model to avoid burning shared free allowance or exceeding 60s timeout.
+  const effectiveMaxRetries = (['openrouter', 'tokenharbor', 'beatapi'].includes(cfg.provider) || process.env.VERCEL)
     ? 0
     : Math.max(0, Math.min(2, Number(maxRetries) || 0));
   let attempt = 0;
