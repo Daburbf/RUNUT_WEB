@@ -86,12 +86,8 @@ export const getDocument = asyncHandler(async (req, res) => {
       locked: false,
       token_cost: tokenCost,
       ai: {
-        provider: analysis.ai_provider,
-        model: analysis.ai_model,
         latencyMs: analysis.ai_latency_ms,
         status: analysis.ai_status,
-        fallback_used: Boolean(analysis.stats?.ai_fallback_used),
-        primary_error: analysis.stats?.ai_primary_error || null,
       },
     } : null,
     issues,

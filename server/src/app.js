@@ -141,11 +141,8 @@ export function createApp() {
       document_storage: getDocumentStorageStatus(),
       document_processing: docProc,
       ai: {
-        provider: ai.provider,
-        model: ai.model || null,
         configured: ai.configured,
         timeout_ms: ai.timeoutMs,
-        fallback: ai.fallback,
       },
       tokens: {
         available: pay.available,

@@ -345,8 +345,6 @@ export const createAnalysis = asyncHandler(async (req, res) => {
             locked: false,
             token_cost: existingAnalysis.token_cost || Math.abs(existingTx.amount),
             ai: {
-              provider: existingAnalysis.ai_provider,
-              model: existingAnalysis.ai_model,
               latencyMs: existingAnalysis.ai_latency_ms,
               status: existingAnalysis.ai_status,
             },
@@ -688,7 +686,7 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           stats: enrichedStats,
           locked: false,
           token_cost: tokenCost,
-          ai: { ...providerMetaSafe, latencyMs: Date.now() - startedAt, status: aiStatus, sections: chunks.length },
+          ai: { latencyMs: Date.now() - startedAt, status: aiStatus, sections: chunks.length },
           categories: CATEGORIES,
           warnings: warnings.slice(0, 5),
         },
