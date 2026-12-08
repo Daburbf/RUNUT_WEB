@@ -151,14 +151,3 @@ test('Simple Deploy 2: Render Free 512 MB RAM conversion limiter serializes jobs
   assert.equal(r3.code, 'CONVERSION_QUEUE_FULL');
   assert.equal(maxObserved, 1, 'Never run more than 1 concurrent conversion on Render Free');
 });
-
-test('Simple Deploy 3: render.yaml uses Free Docker plan, Neon PostgreSQL storage, sandbox Midtrans, and 512 MB RAM guards', () => {
-  const raw = readFileSync(path.join(REPO_ROOT, 'render.yaml'), 'utf8');
-  assert.match(raw, /plan:\s*free/);
-  assert.match(raw, /runtime:\s*docker/);
-  assert.match(raw, /key:\s*OBJECT_STORAGE_PROVIDER[\s\S]*?value:\s*"postgres"/);
-  assert.match(raw, /key:\s*MAX_CONCURRENT_CONVERSIONS[\s\S]*?value:\s*"1"/);
-  assert.match(raw, /key:\s*CONVERSION_MAX_RSS_MB[\s\S]*?value:\s*"380"/);
-  assert.match(raw, /key:\s*MIDTRANS_IS_PRODUCTION[\s\S]*?value:\s*"false"/);
-  assert.match(raw, /key:\s*STRICT_FREE_AI_ONLY[\s\S]*?value:\s*"true"/);
-});

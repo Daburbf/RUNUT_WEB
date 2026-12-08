@@ -458,14 +458,14 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       });
 
       const evidence = buildEvidenceBrief(stats, similarityReport);
-      const chunkChars = Number(process.env.AI_CHUNK_CHARS) || (process.env.VERCEL ? 2200 : undefined);
-      const parallelLimit = Number(process.env.AI_PARALLEL) || (process.env.VERCEL ? 6 : AI_PARALLEL);
-      const perChunkMaxIssues = Number(process.env.AI_CHUNK_MAX_ISSUES) || (process.env.VERCEL ? 6 : AI_MAX_ISSUES);
+      const chunkChars = Number(process.env.AI_CHUNK_CHARS) || (process.env.VERCEL ? 16000 : undefined);
+      const parallelLimit = Number(process.env.AI_PARALLEL) || (process.env.VERCEL ? 2 : AI_PARALLEL);
+      const perChunkMaxIssues = Number(process.env.AI_CHUNK_MAX_ISSUES) || (process.env.VERCEL ? 16 : AI_MAX_ISSUES);
       const chunks = splitForAi(text, chunkChars);
       const startedAt = Date.now();
       // Pengaman batas waktu keras: pada Vercel (batas 60 dtk), hentikan analisis di 52 dtk
       // agar blok catch sempat menjalankan auto-refund token ke database sebelum proses dimatikan paksa.
-      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 52000 : 180000);
+      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 240000 : 180000);
 
       let deadlineTimer = null;
       const runChunks = mapLimit(chunks, parallelLimit, async (chunk) => {

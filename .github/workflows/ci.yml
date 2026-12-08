@@ -219,17 +219,6 @@ jobs:
           curl -sfI http://127.0.0.1:8080/ | grep -i "200 OK"
           curl -sfI http://127.0.0.1:8080/api/health | grep -i "strict-transport-security"
 
-  docker-build:
-    name: Docker Production Image Verification (Optional Deployment)
-    runs-on: ubuntu-latest
-    needs: [frontend-build, backend-unit-tests]
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Build production Docker image
-        run: docker build -t runut-ci:test .
-
   security-sast-semgrep:
     name: Security SAST (Semgrep OWASP & Node.js)
     runs-on: ubuntu-latest

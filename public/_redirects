@@ -1,4 +1,0 @@
-# SPA fallback untuk host statis (Netlify, Cloudflare Pages, dsb).
-# Router memakai hash history, jadi aturan ini hanya jaring pengaman
-# untuk path yang diketik tanpa awalan '#/'.
-/* /index.html 200

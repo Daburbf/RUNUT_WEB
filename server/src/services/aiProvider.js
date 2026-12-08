@@ -893,6 +893,9 @@ async function invokeSingleProvider(cfg, {
     if (allowResponseFormat) {
       body.response_format = { type: 'json_object' };
     }
+    if (cfg.provider === 'openai' && /deepseek/i.test(cfg.model)) {
+      body.reasoning_effort = 'none';
+    }
 
     let res;
     try {
@@ -904,6 +907,14 @@ async function invokeSingleProvider(cfg, {
       });
     } catch (err) {
       if (err?.name === 'AbortError') {
+        if (process.env.VERCEL) {
+          recordRateLimitState({
+            provider: cfg.provider,
+            model: cfg.model,
+            rateLimitType: 'timeout',
+            cooldownMs: 90_000,
+          });
+        }
         throw new AiError(`Permintaan AI (${cfg.provider}/${cfg.model}) melewati batas waktu ${cfg.timeoutMs} ms.`, {
           code: 'AI_TIMEOUT',
           status: 504,
@@ -1034,7 +1045,7 @@ export async function callStructuredAi({
 
   const maxProviderAttempts = Math.max(
     1,
-    Math.min(10, Number(env.AI_MAX_PROVIDER_ATTEMPTS || 5)),
+    Math.min(10, Number(env.AI_MAX_PROVIDER_ATTEMPTS || (process.env.VERCEL ? 8 : 5))),
   );
   const perProviderRetries = maxRetries !== undefined
     ? maxRetries
@@ -1155,9 +1166,14 @@ export async function callStructuredAi({
 
     attemptsMade += 1;
     const isFallbackAttempt = attemptsMade > 1 || !candidate.isPrimary;
+    const hasMoreFallbacks = idx + 1 < candidates.length;
+    const vercelTimeoutCap = isFallbackAttempt ? 30000 : (hasMoreFallbacks ? 150000 : 180000);
+    const effectiveCandidate = process.env.VERCEL
+      ? { ...candidate, timeoutMs: Math.min(candidate.timeoutMs || vercelTimeoutCap, vercelTimeoutCap) }
+      : candidate;
 
     try {
-      const out = await invokeSingleProvider(candidate, {
+      const out = await invokeSingleProvider(effectiveCandidate, {
         systemPrompt,
         userPrompt,
         useResponseFormat,
@@ -1357,6 +1373,7 @@ export async function analyzeWithProvider(
     tone,
     audience,
     purpose,
+    compact: Boolean(process.env.VERCEL),
   });
   const userPrompt = buildWritingUserPrompt(text, {
     maxIssues,

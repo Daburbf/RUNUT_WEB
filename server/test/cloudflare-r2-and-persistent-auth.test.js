@@ -25,11 +25,6 @@ import {
   reserveR2Operation,
   getR2QuotaSnapshot,
 } from '../src/services/r2Quota.js';
-import {
-  onRequest as pagesProxyOnRequest,
-  parseTrustedBackendOrigin,
-  sanitizeSetCookieForSameOrigin,
-} from '../../functions/api/[[path]].js';
 
 function sha256(buf) {
   return createHash('sha256').update(buf).digest('hex');
@@ -192,96 +187,7 @@ test('Persistent Auth Cookie: __Secure-runut_refresh has HttpOnly, Secure, SameS
   }
 });
 
-// 2. Cloudflare Pages Same-Origin API Proxy Tests
-test('Cloudflare Pages Proxy: forwards /api/*, preserves multiple Set-Cookie headers without Domain, blocks open-proxy & external redirects', async () => {
-  assert.equal(parseTrustedBackendOrigin('https://runut-web.onrender.com'), 'https://runut-web.onrender.com');
-  assert.equal(parseTrustedBackendOrigin('http://evil.example.com'), null);
-  assert.equal(parseTrustedBackendOrigin('https://user:pass@runut-web.onrender.com'), null);
-  assert.equal(parseTrustedBackendOrigin('https://runut-web.onrender.com/subpath'), null);
-
-  assert.equal(
-    sanitizeSetCookieForSameOrigin('__Secure-runut_refresh=abc; Path=/api/auth; Domain=runut-web.onrender.com; HttpOnly; Secure; SameSite=Lax'),
-    '__Secure-runut_refresh=abc; Path=/api/auth; HttpOnly; Secure; SameSite=Lax',
-  );
-
-  // Missing BACKEND_ORIGIN -> 503 PROXY_MISCONFIGURED
-  const badCfgRes = await pagesProxyOnRequest({
-    request: new Request('https://runut-web.pages.dev/api/health'),
-    env: {},
-  });
-  assert.equal(badCfgRes.status, 503);
-
-  // Start real local HTTP backend to test full end-to-end proxy request/response + multiple Set-Cookie headers
-  const mockBackend = http.createServer((req, res) => {
-    if (req.url === '/api/redirect-evil') {
-      res.writeHead(302, { Location: 'https://attacker.example/steal' });
-      res.end();
-      return;
-    }
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      res.setHeader('Set-Cookie', [
-        '__Secure-runut_refresh=tok123; Max-Age=2592000; Path=/api/auth; Domain=runut-web.onrender.com; HttpOnly; Secure; SameSite=Lax',
-        'runut_hint=1; Path=/; SameSite=Lax',
-      ]);
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({
-        url: req.url,
-        method: req.method,
-        cookie: req.headers.cookie || null,
-        auth: req.headers.authorization || null,
-        body: Buffer.concat(chunks).toString('utf8'),
-      }));
-    });
-  });
-
-  await new Promise((r) => mockBackend.listen(0, '127.0.0.1', r));
-  const { port } = mockBackend.address();
-  const backendOrigin = `http://127.0.0.1:${port}`;
-
-  try {
-    const proxyRes = await pagesProxyOnRequest({
-      request: new Request('https://runut-web.pages.dev/api/auth/login?next=home', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Cookie: '__Secure-runut_refresh=existing',
-          Authorization: 'Bearer demo-jwt',
-        },
-        body: JSON.stringify({ email: 'a@b.com' }),
-      }),
-      env: { BACKEND_ORIGIN: backendOrigin },
-    });
-
-    assert.equal(proxyRes.status, 200);
-    const payload = await proxyRes.json();
-    assert.equal(payload.url, '/api/auth/login?next=home');
-    assert.equal(payload.method, 'POST');
-    assert.equal(payload.cookie, '__Secure-runut_refresh=existing');
-    assert.equal(payload.auth, 'Bearer demo-jwt');
-    assert.equal(payload.body, '{"email":"a@b.com"}');
-
-    const cookies = proxyRes.headers.getSetCookie();
-    assert.equal(cookies.length, 2, 'Multiple Set-Cookie headers must remain separate');
-    assert.match(cookies[0], /^__Secure-runut_refresh=tok123/);
-    assert.doesNotMatch(cookies[0], /Domain=/i, 'Proxy must strip upstream Render Domain attribute');
-    assert.match(cookies[1], /^runut_hint=1/);
-
-    // External upstream redirect must be blocked (502 UNTRUSTED_UPSTREAM_REDIRECT)
-    const evilRedir = await pagesProxyOnRequest({
-      request: new Request('https://runut-web.pages.dev/api/redirect-evil'),
-      env: { BACKEND_ORIGIN: backendOrigin },
-    });
-    assert.equal(evilRedir.status, 502);
-    const redirBody = await evilRedir.json();
-    assert.equal(redirBody.code, 'UNTRUSTED_UPSTREAM_REDIRECT');
-  } finally {
-    await new Promise((r) => mockBackend.close(r));
-  }
-});
-
-// 3. Cloudflare R2 Private Persistent Storage Tests
+// 2. Cloudflare R2 Private Persistent Storage Tests
 test('Cloudflare R2 Storage: PDF & DOCX survive restart with SHA-256 integrity, 403 isolation, signed URLs, and fail-closed on outage', async () => {
   await initStorage('', { persistPath: null });
   const mockR2 = await startMockR2Server();

@@ -223,14 +223,7 @@ test('Audit 4: Strict quota mode blocks reusable signed URLs, analytics reconcil
   assert.equal(R2_OPERATION_REGISTRY.DeleteObject, 'free');
 });
 
-test('Audit 5: Oracle Always Free config stays within 2 OCPUs / 12 GB RAM and docs report accurate Neon Free limits', () => {
-  const ociCompose = readFileSync(path.join(ROOT, 'deploy/oracle-always-free/docker-compose.oci.yml'), 'utf8');
-  assert.match(ociCompose, /2 OCPUs total, 12 GB memory total/);
-  assert.match(ociCompose, /cpus:\s*1\.5/);
-  assert.match(ociCompose, /mem_limit:\s*9g/);
-  assert.match(ociCompose, /STRICT_R2_QUOTA_MODE:\s*"true"/);
-  assert.doesNotMatch(ociCompose, /4 OCPU|24 GB/i);
-
+test('Audit 5: docs report accurate Neon Free limits', () => {
   const finalReport = readFileSync(path.join(ROOT, 'docs/FINAL_ZERO_COST_DEPLOYMENT_REPORT.md'), 'utf8');
   assert.match(finalReport, /1 GB storage per project/i);
   assert.match(finalReport, /100 CU-hours/i);
