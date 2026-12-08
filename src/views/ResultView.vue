@@ -870,74 +870,39 @@ async function copyRevised() {
               </div>
             </div>
 
-            <!-- LAPORAN ORISINALITAS, SITASI, & PRESERVASI DOKUMEN -->
-            <div class="mt-4 space-y-4">
-              <!-- Orisinalitas & Kemiripan -->
-              <div v-if="similarityReport" class="border-2 border-black p-4">
-                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Orisinalitas &amp; Kemiripan</p>
-                <p class="mt-2 text-xs leading-relaxed text-black/65">{{ similarityReport.scope_note }}</p>
-                <dl class="mt-3 grid grid-cols-2 gap-2 font-mono text-[10px] uppercase sm:grid-cols-4">
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
-                    <dt class="text-black/50">Total Temuan</dt>
-                    <dd class="mt-0.5 text-sm font-black">{{ similarityReport.summary?.total_findings ?? 0 }}</dd>
+            <!-- SITASI, DAFTAR PUSTAKA & ORISINALITAS (TERPADU) -->
+            <div v-if="citationReport || similarityReport" class="mt-4">
+              <div class="border-2 border-black p-5">
+                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Sitasi &amp; Daftar Pustaka</p>
+
+                <dl class="mt-3 grid grid-cols-2 gap-3 font-mono text-[10px] uppercase sm:grid-cols-3 lg:grid-cols-6">
+                  <div v-if="citationReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
+                    <dt class="text-black/50">Gaya Sitasi</dt>
+                    <dd class="mt-0.5 text-sm font-black">{{ citationReport.detected_style }}</dd>
                   </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                  <div v-if="citationReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
+                    <dt class="text-black/50">Sitasi / Pustaka</dt>
+                    <dd class="mt-0.5 text-sm font-black">{{ citationReport.in_text_count }} / {{ citationReport.bibliography_count }}</dd>
+                  </div>
+                  <div v-if="citationReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
+                    <dt class="text-black/50">Verified</dt>
+                    <dd class="mt-0.5 text-sm font-black text-emerald-700">{{ citationReport.verified_count ?? 0 }}</dd>
+                  </div>
+                  <div v-if="citationReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
+                    <dt class="text-black/50">Pustaka Hilang</dt>
+                    <dd class="mt-0.5 text-sm font-black text-[#FF3000]">{{ citationReport.missing_references?.length ?? 0 }}</dd>
+                  </div>
+                  <div v-if="similarityReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Tanpa Sitasi</dt>
                     <dd class="mt-0.5 text-sm font-black text-[#FF3000]">{{ similarityReport.summary?.unattributed_overlaps ?? 0 }}</dd>
                   </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
-                    <dt class="text-black/50">Parafrase Dekat</dt>
-                    <dd class="mt-0.5 text-sm font-black">{{ similarityReport.summary?.close_paraphrases ?? 0 }}</dd>
-                  </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2">
+                  <div v-if="similarityReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Kutipan Langsung</dt>
                     <dd class="mt-0.5 text-sm font-black">{{ similarityReport.summary?.direct_quotations ?? 0 }}</dd>
                   </div>
                 </dl>
-                <ul
-                  v-if="(similarityReport.findings || []).filter((f) => f.category !== 'repeated_phrase' && !String(f.source_info || '').includes('Internal document')).length"
-                  class="mt-3 max-h-40 space-y-2 overflow-y-auto border-t border-black/10 pt-2 text-xs"
-                >
-                  <li
-                    v-for="(f, idx) in (similarityReport.findings || []).filter((f) => f.category !== 'repeated_phrase' && !String(f.source_info || '').includes('Internal document')).slice(0, 5)"
-                    :key="idx"
-                    class="border-l-2 border-black pl-2"
-                  >
-                    <p class="font-mono text-[10px] font-bold uppercase text-black/60">{{ f.category }} · {{ f.source_info }}</p>
-                    <p class="mt-0.5 text-black/85">{{ f.explanation }}</p>
-                  </li>
-                </ul>
-              </div>
 
-              <!-- Validasi Sitasi & Daftar Pustaka -->
-              <div v-if="citationReport" class="border-2 border-black p-5">
-                <p class="font-mono text-xs font-bold uppercase tracking-widest text-[#FF3000]">Sitasi &amp; Daftar Pustaka</p>
-                <dl class="mt-3 grid grid-cols-2 gap-3 font-mono text-[10px] uppercase sm:grid-cols-5">
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
-                    <dt class="text-black/50">Gaya Terdeteksi</dt>
-                    <dd class="mt-0.5 text-sm font-black">{{ citationReport.detected_style }}</dd>
-                  </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
-                    <dt class="text-black/50">Sitasi / Pustaka</dt>
-                    <dd class="mt-0.5 text-sm font-black">{{ citationReport.in_text_count }} / {{ citationReport.bibliography_count }}</dd>
-                  </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
-                    <dt class="text-black/50">Terverifikasi Daring</dt>
-                    <dd class="mt-0.5 text-sm font-black text-emerald-700">{{ citationReport.verified_count ?? 0 }}</dd>
-                  </div>
-                  <div class="border border-black/15 bg-[#F8F8F8] p-2.5">
-                    <dt class="text-black/50">Pustaka Hilang</dt>
-                    <dd class="mt-0.5 text-sm font-black text-[#FF3000]">{{ citationReport.missing_references?.length ?? 0 }}</dd>
-                  </div>
-                  <div class="col-span-2 border border-black/15 bg-[#F8F8F8] p-2.5 sm:col-span-1">
-                    <dt class="text-black/50">Tidak Dikutip / Duplikat</dt>
-                    <dd class="mt-0.5 text-sm font-black">
-                      {{ citationReport.unused_references?.length ?? 0 }} / {{ citationReport.duplicate_references?.length ?? 0 }}
-                    </dd>
-                  </div>
-                </dl>
-
-                <div v-if="citationReport.missing_references?.length" class="mt-3 border border-red-800/30 bg-red-50 p-3 text-xs">
+                <div v-if="citationReport?.missing_references?.length" class="mt-3 border border-red-800/30 bg-red-50 p-3 text-xs">
                   <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-red-800">
                     Sitasi di Naskah yang Belum Ada di Daftar Pustaka ({{ citationReport.missing_references.length }})
                   </p>
@@ -948,62 +913,58 @@ async function copyRevised() {
                   </ul>
                 </div>
 
-                <div v-if="citationReport.bibliography_verification?.length" class="mt-4 border-t border-black/15 pt-3">
+                <div v-if="citationReport?.bibliography_verification?.length" class="mt-4 border-t border-black/15 pt-3">
                   <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/60">
-                    Daftar Pustaka &amp; Status Verifikasi ({{ citationReport.bibliography_verification.length }})
+                    Daftar Pustaka &amp; Verifikasi Tautan ({{ citationReport.bibliography_verification.length }})
                   </p>
-                  <ul class="mt-2.5 grid max-h-72 gap-2.5 overflow-y-auto pr-1 text-xs md:grid-cols-2">
+                  <ul class="mt-2.5 grid max-h-80 gap-2.5 overflow-y-auto pr-1 text-xs md:grid-cols-2">
                     <li
                       v-for="refItem in citationReport.bibliography_verification"
                       :key="refItem.index"
                       class="border border-black/15 bg-[#F8F8F8] p-3"
                     >
-                      <div class="flex flex-wrap items-center gap-1.5 font-mono text-[9px] font-bold uppercase">
-                        <span class="text-black/50">#{{ refItem.index }}</span>
-                        <span
-                          :class="[
-                            'px-1.5 py-0.5',
-                            refItem.verification_status === 'verified' || refItem.verification_status === 'partially_verified'
-                              ? 'bg-emerald-100 text-emerald-900'
-                              : (refItem.verification_status === 'not_found' || refItem.verification_status === 'metadata_mismatch'
-                                ? 'bg-red-100 text-red-800'
-                                : 'bg-black/10 text-black/70'),
-                          ]"
-                        >
-                          {{
-                            refItem.verification_status === 'verified'
-                              ? 'Terverifikasi'
-                              : (refItem.verification_status === 'partially_verified'
-                                ? 'Terverifikasi Sebagian'
-                                : (refItem.verification_status === 'metadata_mismatch'
-                                  ? 'Metadata Berbeda'
-                                  : (refItem.verification_status === 'not_found' ? 'Tidak Ditemukan' : 'Belum Diverifikasi')))
-                          }}
-                        </span>
-                        <span
-                          :class="[
-                            'px-1.5 py-0.5',
-                            refItem.cited_in_text ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-950',
-                          ]"
-                        >
-                          {{ refItem.cited_in_text ? 'Dikutip di Naskah' : 'Tidak Dikutip' }}
-                        </span>
-                      </div>
-                      <p class="mt-1.5 leading-relaxed text-black/85">{{ refItem.entry }}</p>
-                      <p v-if="!refItem.cited_in_text" class="mt-1 text-[11px] text-amber-950">
-                        {{ refItem.usage_note }}
-                      </p>
-                      <p class="mt-1 text-[11px] text-black/60">
-                        {{ refItem.verification_note }}
+                      <div class="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[9px] font-bold uppercase">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="text-black/50">#{{ refItem.index }}</span>
+                          <span
+                            :class="[
+                              'px-1.5 py-0.5',
+                              (refItem.verification_status === 'verified' || refItem.verification_status === 'partially_verified') && refItem.matched_url
+                                ? 'bg-emerald-100 text-emerald-900'
+                                : 'bg-red-100 text-red-800',
+                            ]"
+                          >
+                            {{
+                              (refItem.verification_status === 'verified' || refItem.verification_status === 'partially_verified') && refItem.matched_url
+                                ? 'Verified'
+                                : 'Tidak Terverifikasi'
+                            }}
+                          </span>
+                          <span
+                            :class="[
+                              'px-1.5 py-0.5',
+                              refItem.cited_in_text ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-950',
+                            ]"
+                          >
+                            {{ refItem.cited_in_text ? 'Dikutip' : 'Tidak Dikutip' }}
+                          </span>
+                        </div>
                         <a
                           v-if="refItem.matched_url"
                           :href="refItem.matched_url"
                           target="_blank"
                           rel="noopener noreferrer"
-                          class="ml-1 font-mono text-[10px] font-bold underline"
+                          class="font-mono text-[10px] font-bold text-[#FF3000] underline"
                         >
-                          Buka Sumber
+                          Buka Sumber ↗
                         </a>
+                      </div>
+                      <p class="mt-1.5 leading-relaxed text-black/85">{{ refItem.entry }}</p>
+                      <p v-if="!refItem.cited_in_text && refItem.usage_note" class="mt-1 text-[11px] text-amber-950">
+                        {{ refItem.usage_note }}
+                      </p>
+                      <p v-if="refItem.verification_note" class="mt-1 text-[11px] text-black/60">
+                        {{ refItem.verification_note }}
                       </p>
                     </li>
                   </ul>

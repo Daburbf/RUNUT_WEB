@@ -464,7 +464,7 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       const startedAt = Date.now();
       // Pengaman batas waktu keras: pada Vercel (batas 60 dtk), hentikan analisis di 46 dtk
       // agar blok catch sempat menjalankan auto-refund token ke database sebelum proses dimatikan paksa.
-      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 46000 : 180000);
+      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 49000 : 180000);
 
       let deadlineTimer = null;
       const runChunks = mapLimit(chunks, parallelLimit, async (chunk) => {
