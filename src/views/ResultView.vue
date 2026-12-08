@@ -563,9 +563,9 @@ async function copyRevised() {
 
     <!-- SUB-NAVIGATION BAR BERANIMASI (SLIDING PILL INDICATOR) -->
     <div class="sticky top-16 z-30 border-b border-black/15 bg-white/95 backdrop-blur-md">
-      <div class="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:px-8">
+      <div class="mx-auto flex max-w-[1520px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6 lg:px-8 xl:grid xl:grid-cols-[1fr_auto_1fr]">
         <!-- Kiri: Kembali + Judul Dokumen Ringkas -->
-        <div class="flex min-w-0 items-center gap-2.5">
+        <div class="flex min-w-0 items-center gap-2.5 xl:justify-self-start">
           <router-link
             to="/analisis"
             class="swiss-snap flex h-9 w-9 shrink-0 items-center justify-center border border-black/25 bg-white text-xs hover:border-black hover:bg-black hover:text-white"
@@ -587,7 +587,7 @@ async function copyRevised() {
         <nav
           ref="navContainerRef"
           aria-label="Navigasi ruang kerja hasil"
-          class="relative flex max-w-full items-center overflow-x-auto border border-black/20 bg-[#F4F4F4] p-1"
+          class="relative mx-auto flex max-w-full items-center overflow-x-auto border border-black/20 bg-[#F4F4F4] p-1 xl:mx-0 xl:justify-self-center"
         >
           <!-- Indikator Latar Hitam + Garis Aksen Oranye yang Meluncur Halus -->
           <span
@@ -633,7 +633,7 @@ async function copyRevised() {
         </nav>
 
         <!-- Kanan: Tombol Utama + Menu Fitur Lainnya + Dropdown Unduh -->
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2 xl:justify-self-end">
           <button
             v-if="activeSafeIssues.length"
             type="button"
