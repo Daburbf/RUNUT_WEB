@@ -15,7 +15,7 @@ if (process.env.VERCEL) {
   process.env.COOKIE_SECURE = process.env.COOKIE_SECURE || 'true';
   process.env.COOKIE_SAME_SITE = process.env.COOKIE_SAME_SITE || 'lax';
   process.env.MIDTRANS_IS_PRODUCTION = 'false';
-  process.env.STRICT_FREE_AI_ONLY = 'true';
+  process.env.STRICT_FREE_AI_ONLY = process.env.STRICT_FREE_AI_ONLY || 'true';
   if (!process.env.FRONTEND_URL && process.env.VERCEL_URL) {
     process.env.FRONTEND_URL = `https://${process.env.VERCEL_URL}`;
   }

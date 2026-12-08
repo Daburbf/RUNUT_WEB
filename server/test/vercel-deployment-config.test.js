@@ -45,7 +45,7 @@ test('Vercel config: valid Vite SPA rewrites exclude /api/* and /assets/* and in
   assert.match(apiEntry, /createApp/);
   assert.match(apiEntry, /initStorage/);
   assert.match(apiEntry, /MIDTRANS_IS_PRODUCTION = 'false'/);
-  assert.match(apiEntry, /STRICT_FREE_AI_ONLY = 'true'/);
+  assert.match(apiEntry, /STRICT_FREE_AI_ONLY = process\.env\.STRICT_FREE_AI_ONLY \|\| 'true'/);
 });
 
 test('Split-origin Vercel + Backend cookies: COOKIE_SAME_SITE=none enforces SameSite=None and Secure=true', () => {
