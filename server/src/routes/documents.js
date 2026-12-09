@@ -7,6 +7,7 @@ import { applyDocxEdits } from '../services/docxEditor.js';
 import { applyPdfEdits, comparePdfVisually, evaluatePdfTextOverflow } from '../services/pdfEditor.js';
 import { convertDocxBufferToPdf } from '../services/docxToPdf.js';
 import { convertPdfBufferToDocx } from '../services/pdfToDocxWorkflow.js';
+import { convertPdfToDocxNative } from '../services/pdfToDocxNative.js';
 import { isRemoteConverterConfigured } from '../services/remoteConverter.js';
 import { buildAnalysisReport } from '../services/reports/analysisReportService.js';
 import { generateAnalysisReportPdf } from '../services/reports/reportPdfService.js';
@@ -325,6 +326,32 @@ async function prepareExportArtifact(doc, format) {
         headers['X-Preservation-Mode'] = 'pdf-converted-docx';
         headers['X-Preservation-Status'] = 'pdf_to_docx_conversion_success';
         headers['X-Converter-Engine'] = converted.engine || 'remote-pdf2docx';
+        return {
+          buffer: buf,
+          contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          filename: `${safe}_revised.docx`,
+          headers,
+        };
+      }
+      const nativeEnabled = String(
+        process.env.ENABLE_NATIVE_PDF_TO_DOCX ?? (process.env.NODE_ENV === 'test' ? 'false' : 'true'),
+      ).toLowerCase() !== 'false';
+      if (nativeEnabled) {
+        const native = await convertPdfToDocxNative(orig.buffer, {
+          issueEdits: appliedIssues,
+          title: doc.title,
+        });
+        if (!native.ok) {
+          throw new HttpError(
+            422,
+            native.reason || 'PDF ini tidak dapat dikonversi ke DOCX (kemungkinan hasil scan gambar). Unduh dalam format .PDF atau .TXT.',
+            { code: native.code || 'PDF_TO_DOCX_FAILED' },
+          );
+        }
+        const buf = validateExportBuffer('docx', native.buffer);
+        headers['X-Preservation-Mode'] = 'pdf-native-layout-docx';
+        headers['X-Preservation-Status'] = 'pdf_to_docx_conversion_success';
+        headers['X-Converter-Engine'] = native.engine;
         return {
           buffer: buf,
           contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

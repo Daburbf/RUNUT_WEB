@@ -6,6 +6,8 @@ import { callRemoteConverter, isRemoteConverterConfigured } from '../src/service
 import { convertPdfBufferToDocx } from '../src/services/pdfToDocxWorkflow.js';
 import { convertDocxBufferToPdf } from '../src/services/docxToPdf.js';
 import { getDocumentProcessingCapabilities } from '../src/services/documentProcessor.js';
+import { convertPdfToDocxNative } from '../src/services/pdfToDocxNative.js';
+import { inspectDocx } from '../src/services/docxEditor.js';
 
 async function makeMinimalDocxBuffer(text = 'Halo dunia') {
   const zip = new JSZip();
@@ -130,4 +132,21 @@ test('getDocumentProcessingCapabilities enables conversions when CONVERTER_SERVI
   assert.equal(cap.capabilities.optional_pdf_to_docx, true);
   assert.equal(cap.capabilities.docx_to_pdf_conversion, true);
   assert.equal(cap.capabilities.doc_to_docx_conversion, true);
+});
+
+test('convertPdfToDocxNative converts PDF to layout-aware DOCX and applies revisions in Node.js', async () => {
+  const pdfBuf = await makeMinimalPdfBuffer();
+  const res = await convertPdfToDocxNative(pdfBuf, {
+    title: 'Dokumen Uji',
+    issueEdits: [{ snippet: 'Halo dunia', suggestion: 'Halo Indonesia' }],
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.engine, 'native-pdfjs-docx');
+  assert.equal(res.page_count, 1);
+  assert.equal(res.applied_count, 1);
+  assert.ok(Buffer.isBuffer(res.buffer));
+
+  const inspected = await inspectDocx(res.buffer);
+  assert.ok(inspected.text.includes('Halo Indonesia'));
 });
