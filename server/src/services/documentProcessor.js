@@ -31,6 +31,7 @@ import {
   runOptionalPdfToDocxWorkflow,
   PDF_TO_DOCX_DISCLAIMER,
 } from './pdfToDocxWorkflow.js';
+import { isRemoteConverterConfigured } from './remoteConverter.js';
 
 let cachedCapability = null;
 let cachedAt = 0;
@@ -60,11 +61,15 @@ export async function getDocumentProcessingCapabilities({
     platform,
   });
   const docxPdfEnabled = String(env.DOCX_PDF_CONVERSION_ENABLED || 'true') !== 'false';
+  const remoteConfigured = isRemoteConverterConfigured(env);
 
   const result = {
     platform,
     in_docker: isRunningInDocker(),
     docker_required: false,
+    remote_converter: {
+      configured: remoteConfigured,
+    },
     libreoffice: {
       available: lo.available,
       binary: lo.binary,
@@ -75,14 +80,14 @@ export async function getDocumentProcessingCapabilities({
     },
     capabilities: {
       docx_native_edit: true,
-      doc_to_docx_conversion: lo.available,
-      docx_to_pdf_conversion: lo.available && docxPdfEnabled,
+      doc_to_docx_conversion: lo.available || remoteConfigured,
+      docx_to_pdf_conversion: (lo.available || remoteConfigured) && docxPdfEnabled,
       pdf_extraction: true,
       pdf_native_edit: true,
       pdf_acroform_fill: true,
       pdf_placeholder_edit: true,
       pdf_ocr_extraction: String(env.OCR_ENABLED || 'true') !== 'false',
-      optional_pdf_to_docx: lo.available,
+      optional_pdf_to_docx: lo.available || remoteConfigured,
     },
   };
 

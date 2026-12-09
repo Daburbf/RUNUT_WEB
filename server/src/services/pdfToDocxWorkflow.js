@@ -18,6 +18,7 @@ import { inspectDocx, applyDocxEdits } from './docxEditor.js';
 import { inspectPdf, selectPdfEditingStrategy, comparePdfVisually } from './pdfEditor.js';
 import { convertDocxBufferToPdf, validateDocxBuffer, validateGeneratedPdf } from './docxToPdf.js';
 import { runLibreOfficeConversion, getLibreOfficeInstallInstructions } from './libreOffice.js';
+import { isRemoteConverterConfigured, callRemoteConverter } from './remoteConverter.js';
 
 export const PDF_TO_DOCX_DISCLAIMER =
   'Konversi PDF-ke-DOCX tidak menjamin pemformatan 100% identik. Rute ini hanya diizinkan bila struktur teks, tata letak, tabel, dan gambar terverifikasi cukup andal; berkas PDF asli selalu dipertahankan secara terpisah.';
@@ -61,6 +62,7 @@ export async function convertPdfBufferToDocx(pdfBuffer, {
   env = process.env,
   converter = null,
   execRunner = null,
+  fetchImpl = fetch,
   fileExists = existsSync,
   timeoutMs = Number(env.DOCX_PDF_TIMEOUT_MS || 120000),
   platform = process.platform,
@@ -94,6 +96,36 @@ export async function convertPdfBufferToDocx(pdfBuffer, {
         stderr: String(err?.message || ''),
       };
     }
+  }
+
+  if (!execRunner && isRemoteConverterConfigured(env)) {
+    const remote = await callRemoteConverter('/convert/pdf-to-docx', pdfBuffer, {
+      filename: 'source.pdf',
+      mimeType: 'application/pdf',
+      env,
+      fetchImpl,
+      timeoutMs,
+    });
+    if (remote.ok) {
+      const validDocx = await validateDocxBuffer(remote.buffer);
+      if (validDocx) {
+        return {
+          ok: true,
+          buffer: remote.buffer,
+          engine: remote.engine,
+        };
+      }
+      return {
+        ok: false,
+        code: 'INVALID_DOCX_OUTPUT',
+        reason: 'Hasil konversi PDF-ke-DOCX dari layanan konverter bukan arsip DOCX yang valid.',
+      };
+    }
+    return {
+      ok: false,
+      code: remote.code || 'PDF_TO_DOCX_FAILED',
+      reason: remote.reason || 'Konversi PDF-ke-DOCX melalui layanan konverter gagal.',
+    };
   }
 
   const run = await runLibreOfficeConversion({

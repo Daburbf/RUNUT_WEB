@@ -6,6 +6,8 @@ import { getOriginalUploadPersistent, deleteOriginalUploadPersistent } from '../
 import { applyDocxEdits } from '../services/docxEditor.js';
 import { applyPdfEdits, comparePdfVisually, evaluatePdfTextOverflow } from '../services/pdfEditor.js';
 import { convertDocxBufferToPdf } from '../services/docxToPdf.js';
+import { convertPdfBufferToDocx } from '../services/pdfToDocxWorkflow.js';
+import { isRemoteConverterConfigured } from '../services/remoteConverter.js';
 import { buildAnalysisReport } from '../services/reports/analysisReportService.js';
 import { generateAnalysisReportPdf } from '../services/reports/reportPdfService.js';
 import { generateAnalysisReportDocx } from '../services/reports/reportDocxService.js';
@@ -305,6 +307,31 @@ async function prepareExportArtifact(doc, format) {
 
     // Jangan pernah diam-diam mengganti template PDF unggahan atau DOCX yang hilang dengan DOCX teks polos generik!
     if (orig && orig.ext === 'pdf') {
+      if (isRemoteConverterConfigured()) {
+        const converted = await convertPdfBufferToDocx(orig.buffer);
+        if (!converted.ok) {
+          throw new HttpError(
+            503,
+            converted.reason || 'Konversi PDF ke DOCX gagal dijalankan oleh layanan konverter.',
+            { code: converted.code || 'PDF_TO_DOCX_FAILED' },
+          );
+        }
+        let finalDocxBuf = converted.buffer;
+        if (appliedIssues.length > 0) {
+          const edited = await applyDocxEdits(converted.buffer, { issueEdits: appliedIssues });
+          finalDocxBuf = edited.buffer;
+        }
+        const buf = validateExportBuffer('docx', finalDocxBuf);
+        headers['X-Preservation-Mode'] = 'pdf-converted-docx';
+        headers['X-Preservation-Status'] = 'pdf_to_docx_conversion_success';
+        headers['X-Converter-Engine'] = converted.engine || 'remote-pdf2docx';
+        return {
+          buffer: buf,
+          contentType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          filename: `${safe}_revised.docx`,
+          headers,
+        };
+      }
       throw new HttpError(
         422,
         'Dokumen ini diunggah sebagai PDF. Unduh dalam format .PDF untuk mempertahankan template PDF asli, atau unduh .TXT untuk mengambil teks revisi saja.',

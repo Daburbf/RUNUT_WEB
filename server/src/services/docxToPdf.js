@@ -12,6 +12,7 @@ import {
   getLibreOfficeInstallInstructions,
   runLibreOfficeConversion,
 } from './libreOffice.js';
+import { isRemoteConverterConfigured, callRemoteConverter } from './remoteConverter.js';
 
 export {
   WINDOWS_LIBREOFFICE_PATHS,
@@ -68,6 +69,7 @@ export async function convertDocBufferToDocx(docBuffer, {
   env = process.env,
   converter = null,
   execRunner = null,
+  fetchImpl = fetch,
   fileExists = existsSync,
   timeoutMs = Number(env.DOCX_PDF_TIMEOUT_MS || 120000),
   platform = process.platform,
@@ -101,6 +103,37 @@ export async function convertDocBufferToDocx(docBuffer, {
         stderr: String(err?.message || ''),
       };
     }
+  }
+
+  if (!execRunner && isRemoteConverterConfigured(env)) {
+    const remote = await callRemoteConverter('/convert/doc-to-docx', docBuffer, {
+      filename: 'legacy.doc',
+      mimeType: 'application/msword',
+      env,
+      fetchImpl,
+      timeoutMs,
+    });
+    if (remote.ok) {
+      const valid = await validateDocxBuffer(remote.buffer);
+      if (valid) {
+        return {
+          ok: true,
+          buffer: remote.buffer,
+          engine: remote.engine,
+          conversion_note: 'Dokumen Word lama (.doc) dikonversi ke .docx melalui layanan konverter.',
+        };
+      }
+      return {
+        ok: false,
+        code: 'INVALID_DOCX_OUTPUT',
+        reason: 'Hasil konversi .DOC ke .DOCX gagal validasi struktur OOXML (word/document.xml tidak valid).',
+      };
+    }
+    return {
+      ok: false,
+      code: remote.code || 'DOC_CONVERSION_FAILED',
+      reason: remote.reason || 'Konversi .DOC ke .DOCX melalui layanan konverter gagal.',
+    };
   }
 
   const run = await runLibreOfficeConversion({
@@ -174,6 +207,7 @@ export async function convertDocxBufferToPdf(docxBuffer, {
   env = process.env,
   converter = null,
   execRunner = null,
+  fetchImpl = fetch,
   fileExists = existsSync,
   timeoutMs = Number(env.DOCX_PDF_TIMEOUT_MS || 120000),
   platform = process.platform,
@@ -243,6 +277,41 @@ export async function convertDocxBufferToPdf(docxBuffer, {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  if (!execRunner && isRemoteConverterConfigured(env)) {
+    const remote = await callRemoteConverter('/convert/docx-to-pdf', docxBuffer, {
+      filename: 'document.docx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      env,
+      fetchImpl,
+      timeoutMs,
+    });
+    if (remote.ok) {
+      const check = await validateGeneratedPdf(remote.buffer);
+      if (check.valid) {
+        return {
+          ok: true,
+          status: 'docx_pdf_conversion_success',
+          buffer: remote.buffer,
+          page_count: check.page_count,
+          page_dimensions: check.page_dimensions,
+          engine: remote.engine,
+        };
+      }
+      return {
+        ok: false,
+        status: 'pdf_validation_failed',
+        code: 'INVALID_PDF_OUTPUT',
+        reason: 'PDF hasil konversi layanan konverter gagal validasi struktur.',
+      };
+    }
+    return {
+      ok: false,
+      status: 'docx_pdf_converter_unavailable',
+      code: remote.code || 'CONVERSION_FAILED',
+      reason: remote.reason || 'Konversi DOCX-ke-PDF melalui layanan konverter gagal.',
+    };
   }
 
   const run = await runLibreOfficeConversion({
