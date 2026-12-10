@@ -1,162 +1,317 @@
-# Modul Belajar Sistem Runut (Santai & To The Point)
+# Modul Belajar Lengkap: Konsep & Alur Fitur Analisis RUNUT
 
-Panduan ringkas buat memahami seluruh cara kerja **Runut** dari ujung ke ujung — mulai dari login, token, analisis AI, edit dokumen tanpa merusak template, riwayat, sampai fungsi Docker & deploy.
+Panduan ini menjelaskan **secara menyeluruh, runtut, dan mudah dipahami** bagaimana fitur **Analisis RUNUT** bekerja dari awal sampai akhir — mulai dari saat dokumen diunggah/ditempel, dipratinjau, dianalisis secara deterministik & AI, disorot pada teks maupun template PDF/DOCX, diterapkan revisinya hingga skor similarity turun maksimal, sampai diunduh sebagai **Dokumen Revisi** maupun **Laporan Analisis ber-Logo & QR Sertifikat**.
 
 ---
 
-## 0. Peta Besar Arsitektur
+## 1. Konsep Inti: Kenapa Analisis RUNUT Menggunakan Pendekatan *Hybrid*?
+
+RUNUT **tidak** menyerahkan seluruh pemeriksaan hanya kepada AI (LLM), karena AI bisa berhalusinasi posisi teks, salah menghitung kata, atau mengarang skor. Sebagai gantinya, RUNUT menggabungkan **dua mesin** secara berurutan:
+
+1. **Mesin Deterministik (JavaScript Murni + Regex + Algoritma Teks + API Publik Gratis)**
+   - Tugasnya mengerjakan semua hal yang harus **pasti, konsisten, dan bisa dibuktikan secara matematis**: hitung kata, cek bahasa, deteksi struktur judul/caption, cek pengulangan kata/frasa/pembuka kalimat, validasi sitasi & daftar pustaka, deteksi kemiripan (*similarity*) internal & eksternal, pemeriksaan ejaan baku **KBBI / EYD V**, serta perhitungan skor sebelum & sesudah revisi.
+2. **Mesin AI / LLM (Model Gratis dengan Failover Otomatis)**
+   - Tugasnya mengerjakan hal yang butuh **pemahaman konteks & bahasa manusia**: memperbaiki kekakuan kalimat, menghilangkan klise khas tulisan AI (*anti-AI-slop*), memperbaiki transisi antar kalimat, serta melakukan **parafrase struktural mendalam** pada bagian yang berulang atau terindikasi kemiripan tinggi agar makna tetap utuh.
+
+### Peta Alur Lengkap Analisis (End-to-End)
 
 ```
-[Browser / Vue 3 (src/)]
-        │  HTTP + Cookie HttpOnly + Bearer JWT
-        ▼
-[Backend Express (server/src/ & api/index.js di Vercel)]
-   ├── Auth & Keamanan       (routes/auth.js, middleware/auth.js)
-   ├── Analisis & AI         (routes/analysis.js, services/prompts/, aiProvider.js)
-   ├── Revisi & Export       (routes/documents.js, docxEditor.js, pdfEditor.js, pdfToDocxNative.js)
-   ├── Token & Pembayaran    (routes/tokens.js, routes/payments.js, Midtrans)
-   └── Penyimpanan           (PostgreSQL/Neon + File Store OCI/R2/Postgres)
+[1. INPUT & PRATINJAU DI BROWSER (Vue 3)]
+   Tempel teks / Unggah .TXT, .DOC, .DOCX, .PDF (maks 5 MB)
+   ├── Pratinjau Template Asli di Browser (pdfjs-dist untuk PDF, docx-preview untuk DOCX)
+   └── Estimasi Gratis (POST /api/analysis/estimate) → hitung kata, token, & cek bahasa
+                                    │
+                                    ▼
+[2. VALIDASI & KEAMANAN TOKEN (server/src/routes/analysis.js)]
+   ├── Ekstraksi teks + cek magic bytes keamanan file (+ OCR tesseract.js bila PDF scan)
+   ├── Cek syarat: >= 20 kata, <= 200.000 karakter, persetujuan AI (ai_consent)
+   ├── Kebijakan Bahasa Indonesia 3-Zona (languagePolicy.js) — blokir full Inggris sebelum potong token
+   └── Potong token atomik (1 token / 1.000 kata) + idempotency-key + jaminan auto-refund jika gagal
+                                    │
+                                    ▼
+[3. PIPELINE DETERMINISTIK (TANPA AI — CEPAT & OBJEKTIF)]
+   ├── 3A. Statistik & skor dasar (stats.js)
+   ├── 3B. Deteksi otomatis 1 dari 7 profil tulisan (writingProfileDetector.js)
+   ├── 3C. Validasi sitasi, kutipan langsung, & Daftar Pustaka (citations.js + academicSources.js)
+   └── 3D. Deteksi Similarity multi-sumber paralel (similarity.js + OpenAlex + Semantic Scholar + Crossref)
+                                    │
+                                    ▼
+[4. PIPELINE AI PENYUNTINGAN & PARAFRASE (aiProvider.js)]
+   ├── Pemecahan teks per potongan ber-offset (chunk.js)
+   ├── Perakitan bukti deterministik (buildEvidenceBrief) + Prompt Modular (services/prompts/)
+   └── Kirim paralel (mapLimit) ke provider AI gratis dengan failover otomatis
+                                    │
+                                    ▼
+[5. SARING, KALIBRASI, KBBI, & PERINGKAT]
+   ├── Kalibrasi posisi verbatim (calibrateIssues) + validasi anti-halusinasi (aiValidate.js)
+   ├── Penilaian risiko (riskScore → needs_manual_review)
+   ├── Proteksi area terlarang (Daftar Pustaka, kutipan langsung, paragraf Inggris, judul/caption)
+   ├── Gabung temuan ejaan baku KBBI/EYD V lokal (kbbiChecker.js)
+   └── Urutkan berdasarkan bukti (rankIssues, maks 200 temuan)
+                                    │
+                                    ▼
+[6. SIMPAN & TAMPILKAN HASIL INTERAKTIF (ResultView.vue)]
+   ├── Simpan ke PostgreSQL (documents, analysis_results, issues) + file biner asli (immutable)
+   ├── 7 Warna Laporan Analisis di Sorotan Teks DAN langsung di atas Template PDF / DOCX
+   └── Terapkan Revisi (per kartu / Terapkan Semua / Cek Manual) → skor similarity turun maksimal
+                                    │
+                                    ▼
+[7. EKSPOR HASIL (1 Token per Unduhan)]
+   ├── Dokumen Revisi (.DOCX / .PDF / .TXT) → template asli utuh, 100% tanpa watermark RUNUT
+   └── Laporan Analisis (.PDF / .DOCX) → Logo RUNUT + Sertifikat + QR Code Verifikasi Publik (/verifikasi)
 ```
 
 ---
 
-## 1. Daftar Akun, Masuk (Login), Google, OTP, & Lupa Sandi
+## 2. Tahap 1 — Input, Pratinjau Template Asli, & Ekstraksi Dokumen
 
-File utama: `src/views/LoginView.vue`, `src/store/auth.js`, `src/utils/api.js`, `server/src/routes/auth.js`, `server/src/middleware/auth.js`, `server/src/services/googleAuth.js`.
+**File terkait:**
+- Frontend: `src/views/AnalyzeView.vue`, `src/components/DocumentPreview.vue`, `src/store/analysis.js`, `src/assets/main.css`
+- Backend: `server/src/routes/analysis.js` (`extractDocument`, `estimateAnalysis`), `server/src/services/docxEditor.js`, `server/src/services/pdfEditor.js`, `server/src/services/docxToPdf.js`, `server/src/services/ocr.js`
 
-### A. Alur Daftar & Verifikasi OTP
-1. User isi nama, email, dan kata sandi (minimal 8 karakter).
-2. Password **tidak pernah disimpan mentah**, langsung diacak pakai **`bcryptjs`** (12 rounds di production).
-3. Jika SMTP email aktif (`MAIL_HOST`/`MAIL_USER`/`MAIL_PASS` via **`nodemailer`**):
-   - Server buat kode OTP 6 digit acak (`crypto.randomInt`), simpan **hash HMAC-SHA256**-nya ke database (berlaku 10 menit, maks 5x salah, cooldown kirim ulang 60 detik), lalu kirim ke email.
-   - User masukkan OTP → email terverifikasi → sesi langsung diterbitkan.
+### A. Yang Terjadi Saat User Mengunggah File di Browser
+1. **Validasi awal di browser:** Cek ukuran file maksimal **5 MB**, tolak file gambar/screenshot (`.jpg`, `.png`, `.webp`, dll.), dan terima hanya `.txt`, `.doc`, `.docx`, `.pdf`.
+2. **Pratinjau Template Asli Gratis (Client-Side):**
+   - Begitu file `.pdf` atau `.docx` dipilih, RUNUT otomatis membuka tab **Pratinjau Dokumen** menggunakan `DocumentPreview.vue`:
+     - **`.PDF`** dirender halaman demi halaman ke `<canvas>` resolusi tinggi memakai **`pdfjs-dist`** (Apache 2.0, Mozilla) dengan *worker* lokal hasil bundle Vite.
+     - **`.DOCX`** dirender menjadi halaman kertas A4 lengkap dengan logo, margin, rata tengah, font, header/footer, dan tabel memakai **`docx-preview`** + **`jszip`** (MIT).
+   - Kertas pratinjau memakai kelas `.runut-paper-sheet` yang dilindungi di `main.css` agar **tetap putih bersih dengan tinta hitam** walau user menyalakan mode gelap (*dark mode*).
+   - User tetap bisa berpindah ke **Mode Teks** (`<textarea>`) kapan saja, dan bisa memperbesar/memperkecil tampilan (*zoom* 55%–160%).
+3. **Persistensi Draf & File:**
+   - Teks & judul draf disimpan di `sessionStorage`, sedangkan file biner `.docx`/`.pdf` disimpan di **`IndexedDB`** (`src/store/analysis.js`). Jadi kalau saldo token kurang dan user pindah ke halaman `/token` lalu kembali ke `/analisis`, file tidak hilang. Jika teks sempat kosong saat file dipulihkan, RUNUT otomatis mengekstrak ulang teksnya.
+4. **Estimasi Pra-Analisis Gratis (`POST /api/analysis/estimate`):**
+   - Browser mengirim file ke server untuk mengekstrak teks, menghitung jumlah kata, memperkirakan biaya token, dan mengecek bahasa **tanpa memotong saldo token**.
 
-### B. Alur Masuk (Email/Password & Google)
-- **Email & Password:** Server cek kecocokan password via `bcrypt.compare`. Kalau email tidak ada, server tetap menjalankan `bcrypt.compare` palsu (*dummy hash*) biar waktu respons sama dan hacker tidak bisa menebak email terdaftar (*anti-enumeration*).
-- **Login Google:** Browser kirim Google ID Token → server memverifikasi tanda tangan digital `RS256`-nya langsung ke kunci publik resmi Google (**JWKS** di `googleAuth.js`). Kalau sebelumnya ada akun lokal yang belum diverifikasi pakai email sama, password lamanya dihapus (*anti pre-hijacking*).
-
-### C. Cara Kerja 2 Tiket Sesi (Access Token + Refresh Token)
-1. **Access Token (JWT, `jsonwebtoken`, HS256):** Dipakai di header `Authorization: Bearer ...` tiap request. Disimpan **hanya di RAM/memori browser** (`src/utils/api.js`), bukan di `localStorage`, jadi aman dari pencurian skrip (XSS).
-2. **Refresh Token (48 byte acak):** Hash SHA-256-nya disimpan di database, aslinya dikirim lewat **cookie `HttpOnly` + `Secure` + `SameSite=Lax`** (`__Secure-runut_refresh`) yang tidak bisa dibaca JavaScript.
-3. **Auto-Refresh:** Kalau Access Token habis (`401`), `api.js` diam-diam menukar cookie refresh untuk dapat token baru (pakai *lock* agar request paralel tidak tabrakan) lalu mengulang request aslinya.
-4. **Deteksi Pencurian Token (*Reuse Detection*):** Setiap refresh token hanya sah **1 kali pakai**. Kalau token bekas dipakai lagi, server langsung mencabut **semua sesi user** dan menaikkan `token_version` agar semua perangkat otomatis logout.
-
-### D. Lupa Kata Sandi
-- `POST /api/auth/forgot-password` mengirim kode OTP (10 menit) dan tautan reset (30 menit) ke email.
-- Setelah password baru disimpan, `token_version` dinaikkan dan semua sesi lama otomatis hangus.
-
-### E. Lapisan Keamanan Tambahan (`server/src/app.js`)
-- **`express-rate-limit`:** Batas 30 req / 15 menit untuk auth, 10 req / menit untuk analisis.
-- **`helmet`:** Header keamanan HTTP (CSP, HSTS, anti-clickjacking).
-- **CORS ketat** + `Cache-Control: no-store` untuk semua endpoint `/api`.
-
----
-
-## 2. Sistem Token & Pembayaran (Midtrans)
-
-File utama: `server/src/services/tokens.js`, `server/src/routes/tokens.js`, `server/src/routes/payments.js`, `server/src/services/payments.js`.
-
-### A. Rumus & Paket Token
-- **Analisis:** `1 token per 1.000 kata` (`Math.ceil(wordCount / 1000)`), minimal 20 kata, maksimal 200.000 karakter.
-- **Unduh hasil revisi:** `1 token` per unduhan.
-- **Paket (harga dikunci 100% di server, browser cuma kirim `package_id`):**
-  - `hemat`: 5 token — Rp5.000
-  - `populer`: 10 token — Rp9.000
-  - `lebih_hemat`: 20 token — Rp16.000
-
-### B. Alur Beli Token (Midtrans)
-1. User pilih paket & metode (QRIS, VA, e-wallet, kartu) → server buat tagihan ke Midtrans dan simpan di tabel `payments` status `pending`.
-2. Untuk QRIS, gambar QR di-proxy lewat backend (`GET /api/payments/:orderId/qr`).
-3. Status lunas dideteksi dari **2 jalur**: **Webhook Midtrans** (`POST /api/payments/notification`) + **Polling browser** (`GET /api/payments/:orderId`).
-4. **Anti-Palsu:** Webhook wajib lolos cek tanda tangan **SHA-512** (`order_id + status_code + gross_amount + Midtrans Server Key`). Kalau palsu → ditolak `403`.
-5. **Anti-Dobel:** Penambahan saldo memakai `idempotency_key: "payment:<order_id>"` sehingga 1 transaksi hanya bisa menambah saldo tepat 1 kali.
-6. User bisa langsung unduh **Invoice PDF** otomatis (`GET /api/payments/:orderId/invoice`).
-
-### C. Pengaman Saldo (Buku Besar `token_transactions`)
-- **Atomik:** Pemotongan saldo dikunci di database agar tidak bisa minus walau ada 2 klik bersamaan.
-- **Anti-Klik Dobel:** Setiap analisis membawa `idempotency-key` unik.
-- **Auto-Refund:** Jika analisis gagal/timeout sebelum dokumen tersimpan, token dikembalikan penuh otomatis (`refund:<txId>`).
-- **Unduh 2-Tahap (*Reserve → Commit / Cancel*):** Token ditahan dulu saat file disiapkan; baru dipotong permanen setelah file sukses terunduh di browser (kalau batal/gagal, token langsung kembali).
+### B. Yang Terjadi Saat Backend Mengekstrak File (`extractDocument`)
+1. **Upload aman:** File diterima di RAM via **`multer`** (`memoryStorage`, maks 5 MB), tidak langsung ditulis sembarangan ke disk.
+2. **Cek *Magic Bytes* & Keamanan File:**
+   - Menolak file gambar yang menyamar jadi dokumen.
+   - Untuk `.docx`: cek header ZIP (`PK`), tolak file terenkripsi kata sandi (OLE2), tolak ZIP bomb, path traversal, XXE (`DOCTYPE`/`ENTITY`), makro VBA (`vbaProject.bin`), dan relasi eksternal berbahaya.
+   - Untuk `.pdf`: cek header `%PDF-`, tolak PDF berisi skrip `/JavaScript`, aksi `/Launch`, atau jumlah halaman melebihi batas aman (`MAX_PDF_PAGES = 200`).
+3. **Ekstraksi Teks per Format:**
+   - **`.TXT`**: dibaca UTF-8 (menolak data biner `0x00`).
+   - **`.DOCX`**: dibaca strukturnya lewat `inspectDocx()` (`JSZip` + `@xmldom/xmldom`), dengan fallback **`mammoth`** jika struktur XML tidak standar.
+   - **`.DOC` (Word lama)**: dikonversi dulu ke `.docx` lewat **LibreOffice** (`convertDocBufferToDocx`).
+   - **`.PDF`**: diekstrak lewat `inspectPdf()` (`pdfjs-dist` + `pdf-lib`). Jika PDF terdeteksi sebagai **hasil pindai/scan gambar** dan teks aslinya minim, pipeline OCR otomatis dijalankan memakai **`tesseract.js`** (`ind+eng`) di `ocr.js`.
 
 ---
 
-## 3. Inti Analisis Dokumen (6 Langkah Berurutan)
+## 3. Tahap 2 — Kebijakan Bahasa 3-Zona & Pengamanan Token
 
-File utama: `server/src/routes/analysis.js`.
+**File terkait:** `server/src/services/languagePolicy.js`, `server/src/services/tokens.js`, `server/src/routes/analysis.js`
 
-### Langkah 1 — Terima & Baca Dokumen (`extractDocument`)
-- **Tools:** `multer` (upload memori, maks 5 MB), cek *magic bytes* (tolak gambar/file palsu/terenkripsi), `JSZip` + `@xmldom/xmldom` untuk `.docx`, LibreOffice untuk `.doc` lama, `pdfjs-dist` untuk `.pdf`, dan **`tesseract.js` (OCR)** khusus `.pdf` hasil scan gambar.
-- **Validasi:** Minimal 20 kata, maks 200.000 karakter, dan persetujuan AI (`ai_consent`) dicentang.
+### A. Validasi Pra-Pemotongan Token
+Sebelum 1 token pun dipotong, server memeriksa:
+1. Teks tidak kosong dan minimal **20 kata** (`MIN_ANALYSIS_WORDS`).
+2. Panjang teks maksimal **200.000 karakter** (`AI_MAX_CHARS`).
+3. User sudah mencentang persetujuan pengiriman teks ke layanan AI (`ai_consent = true`).
 
-### Langkah 2 — Hitung & Potong Token
-- Hitung `Math.ceil(words / 1000)`, cek `idempotency-key`, potong saldo secara atomik (dengan jaminan *auto-refund* jika gagal).
+### B. Kebijakan Bahasa Indonesia 3-Zona (`evaluateDocumentLanguagePolicy`)
+RUNUT difokuskan untuk naskah berbahasa Indonesia, tetapi tetap ramah terhadap karya ilmiah yang punya *Abstract* atau istilah bahasa Inggris:
+- **Zona 1 — Dominan Indonesia:** Langsung diproses penuh.
+- **Zona 2 — Indonesia dengan Sebagian Inggris:** Tetap diperbolehkan! Paragraf berbahasa Inggris utuh (misalnya *Abstract* atau kutipan blok asing) dicatat rentang karakternya (`english_paragraph_ranges`) dan **otomatis dilindungi dari suntingan** agar analisis tetap fokus pada bagian Bahasa Indonesia.
+- **Zona 3 — Penuh/Dominan Inggris atau Aksara Non-Latin:** Ditolak dengan kode `422 UNSUPPORTED_LANGUAGE` **sebelum token dipotong**.
 
-### Langkah 3 — Cek Otomatis Tanpa AI (JavaScript Murni + Regex + API Gratis)
-1. **Statistik & Pengulangan (`stats.js`):** Regex Unicode hitung kata/kalimat/paragraf, `Map` untuk kata berulang, n-gram 2–3 kata untuk frasa berulang, dan 3 kata pertama untuk pembuka kalimat seragam. Judul/Daftar Isi/caption (`isStructuralLine`) dikecualikan.
-2. **Deteksi Bahasa & 7 Profil (`writingEngine.js`, `writingProfileDetector.js`):** *Keyword scoring* menentukan `id`/`en` dan 1 dari 7 profil (`academic`, `professional`, `business`, `technical`, `marketing`, `corporate`, `general`).
-3. **Validasi Sitasi (`citations.js`, `academicSources.js`):** Regex mendeteksi posisi **Daftar Pustaka** (`bibliography_start`), gaya sitasi (APA 7th / Harvard / IEEE), *cross-check* kutipan vs daftar pustaka, dan (opsional) cek DOI ke API gratis **Crossref, OpenAlex, Unpaywall, Semantic Scholar, DOAJ**.
-4. **Cek Kemiripan (`similarity.js`):** Bandingkan naskah dengan file referensi user, URL di dokumen, dan sumber OpenAlex memakai **n-gram shingling + Jaccard + Containment + Cosine Overlap** (mengecualikan frasa akademik umum & kutipan langsung).
-
-### Langkah 4 — Pecah Teks, Rakit Prompt, & Kirim ke AI
-- **Chunking (`chunk.js`):** `splitForAi` memecah teks di batas paragraf/kalimat sambil menyimpan `offset` karakter aslinya.
-- **Prompt Modular (`services/prompts/`):** Menggabungkan aturan dari 7 sumber open-source (`THIRD_PARTY_NOTICES.md`):
-  - Universal: `anti-ai-slop` (dharmawan-id), `humanize-text` (rijans), + `semanticPreservation.js` (Runut).
-  - Per profil: `research-skills` (`academic`), `plain-writing-skill` (`professional`/`business`/`corporate`), Microsoft Style Guide (`professional`/`business`/`marketing`), Google Dev Docs Style Guide (`technical`), GSA Plain Language (`corporate`/`general`).
-  - Anti *prompt-injection*: teks user dibungkus `<<< ... >>>` sebagai data tidak terpercaya.
-- **Kirim Paralel & Failover (`aiProvider.js`):** `mapLimit` mengirim 2–3 potongan sekaligus lewat `fetch`.
-  - **Konfigurasi aktif di `server/.env`:** Siboi (`https://api.siboi.dev/v1`) dengan model **`deepseek-v4.1-flash`**.
-  - **Failover otomatis:** OpenRouter model gratis (`particle-1:free`, `ernie-5.5-flash-preview:free`, `ling-3.2-flash:free`, `openrouter/free`) → Google AI Studio (`gemini-3.1-flash-lite`).
-
-### Langkah 5 — Saring Hasil AI & Cek KBBI (100% JavaScript + Regex)
-- **Anti-Halusinasi (`aiValidate.js`):** Wajib cocok 100% `chunk.slice(start, end) === issue.text` dan masuk 6 kategori resmi. Kalau meleset 1 huruf → dibuang.
-- **Skor Risiko (`riskScore`):** Ubah angka (`+2`), hilangkan nama (`+2`), panjang ekstrem (`+1`). Skor `>= 2` ditandai `needs_manual_review = true`.
-- **Proteksi Area:** Buang saran di Daftar Pustaka (`start >= bibliography_start`) dan baris judul/caption (`isStructuralLine`).
-- **KBBI / EYD V (`kbbiChecker.js`):** Kamus lokal kata tidak baku (`analisa → analisis`, `praktek → praktik`, dll.) digabung tanpa menimpa temuan AI, lalu diurutkan (`rankIssues`) maksimal **200 isu**.
-
-### Langkah 6 — Simpan & Tampilkan
-- Simpan ke **PostgreSQL (`pg` / Neon)** di 4 tabel: `documents`, `analyses`, `issues`, `token_transactions`.
-- Simpan file binary asli (`.docx`/`.pdf`) secara **immutable** lewat `fileStore.js`.
-- Frontend (**Vue 3**) menampilkan halaman `/hasil/:id` dan mewarnai *highlight* sesuai `start_pos`–`end_pos` dan warna 6 kategori.
+### C. Perhitungan & Pengamanan Saldo Token
+- **Rumus biaya analisis:** `Math.ceil(jumlah_kata / 1000)` token (contoh: 1–1.000 kata = 1 token; 1.001–2.000 kata = 2 token).
+- **Pemotongan Atomik:** Saldo dicek dan dipotong dalam satu transaksi database (`token_transactions`) sehingga tidak mungkin minus meski ada 2 klik bersamaan.
+- **Anti-Klik Dobel (*Idempotency*):** Setiap klik "Mulai Analisis" membawa `idempotency-key` unik. Jika request terkirim dua kali karena jaringan putus-sambung, server mengembalikan hasil analisis yang sama tanpa memotong token kedua kalinya.
+- **Jaminan *Auto-Refund*:** Server memasang batas waktu keras (*hard deadline*, 265 detik di Vercel). Jika seluruh provider AI gagal atau timeout sebelum dokumen tersimpan, token **langsung dikembalikan penuh** ke saldo user.
 
 ---
 
-## 4. Revisi, Template Preservation, & Konversi (DOCX ↔ PDF)
+## 4. Tahap 3 — Mesin Analisis Deterministik (Tanpa AI)
 
-File utama: `server/src/routes/documents.js`, `docxEditor.js`, `pdfEditor.js`, `pdfToDocxNative.js`, `docxToPdf.js`.
+Semua proses di tahap ini berjalan di server menggunakan **JavaScript murni + algoritma teks + API akademik publik gratis** — cepat, transparan, dan 100% gratis.
 
-| Operasi | Tools | Cara Kerja Singkat |
-| :--- | :--- | :--- |
-| **Edit `.DOCX`** | `jszip` + `@xmldom/xmldom` | Buka ZIP `.docx` asli → ganti teks **hanya di tag `<w:t>`** dalam `word/document.xml` → margin, font, bold/italic, tabel, gambar, header/footer 100% utuh → bungkus ulang ZIP. |
-| **Edit `.PDF`** | `pdfjs-dist` + `@napi-rs/canvas` + `pdf-lib` | Cari koordinat `(x, y)` teks lama → ambil warna background asli → tutup teks lama & tulis teks baru di koordinat + font sama → cek kemiripan visual sebelum vs sesudah. |
-| **PDF → DOCX (Vercel)** | `pdfjs-dist` + `docx` (`pdfToDocxNative.js`) | Baca ukuran kertas, margin, paragraf, perataan, bold/italic, dan page break tiap halaman PDF → susun ulang jadi `.docx` baru sambil langsung menerapkan revisi. Gratis & langsung jalan di Vercel tanpa server tambahan. |
-| **DOCX → PDF / DOC → DOCX** | LibreOffice (lokal atau `converter-service`) | Edit dulu `.docx` aslinya, lalu LibreOffice headless "mencetak" jadi `.pdf` dengan tampilan presisi. |
+### 3A. Statistik Teks & Skor Dasar (`server/src/services/stats.js`)
+1. **Filter Baris Struktural (`isStructuralLine`):**
+   - Baris seperti `BAB I PENDAHULUAN`, `1.2 Rumusan Masalah`, `Tabel 2.1 ...`, `Gambar 3 ...`, entri Daftar Isi (`.... 12`), dan metadata halaman sampul (`Kode Mata Kuliah`, `Disusun oleh`, `Dosen Pengampu`) **dikeluarkan dari hitungan pengulangan**, karena wajar muncul di dokumen resmi. URL dan alamat email juga disaring.
+2. **Metrik yang Dihitung (`computeStats`):**
+   - `word_count`, `unique_word_count`, `char_count`, `paragraph_count`, `sentence_count`.
+   - `avg_sentence_length` & `sentence_length_variation` (simpangan baku panjang kalimat).
+   - `top_words` (frekuensi kata >2 huruf, menandai kata umum seperti `yang`, `dan`, `dengan`).
+   - `top_phrases` (frasa berulang 2 kata & 3 kata).
+   - `repeated_openings` (pembuka kalimat 3 kata pertama yang muncul berulang).
+3. **Dua Skor Awal (`computeScores`, skala 0–100%):**
+   - **Skor Similarity Internal:** Gabungan bobot `50% repeat_content` + `30% repeat_phrase` + `20% repeat_opening`.
+   - **Skor Indikator Gaya AI:** Gabungan bobot `35% sentence_uniformity` (keseragaman panjang kalimat) + `25% repeat_opening` + `20% repeat_phrase` + `20% no_short_sentence` (ketiadaan kalimat pendek). *Catatan: ini hanya indikator pola gaya tulisan, bukan bukti pasti penulisan AI.*
+
+### 3B. Deteksi Profil Penulisan Otomatis (`writingProfileDetector.js`)
+- Tanpa user perlu memilih mode secara manual, sistem menganalisis kata kunci dan struktur teks untuk mendeteksi 1 dari **7 profil**:
+  1. `academic` (skripsi, laporan praktikum, jurnal, makalah)
+  2. `professional` (laporan kerja, memo, proposal formal)
+  3. `business` (rencana bisnis, analisis pasar, eksekutif)
+  4. `technical` (dokumentasi teknis, spesifikasi sistem, SDD/SRS)
+  5. `marketing` (artikel promosi, kampanye, copywriting)
+  6. `corporate` (kebijakan perusahaan, SOP, siaran pers)
+  7. `general` (tulisan umum/esai populer)
+- Profil ini menentukan nada (*tone*), audiens, dan panduan gaya yang dimasukkan ke prompt AI.
+
+### 3C. Validasi Sitasi, Kutipan Langsung, & Daftar Pustaka (`citations.js`, `academicSources.js`)
+1. **Deteksi Daftar Pustaka:** Mencari heading `Daftar Pustaka`, `Referensi`, `References`, `Bibliography`, dll. Posisi mulainya (`bibliography_start`) dicatat agar **seluruh daftar pustaka dilindungi** dari pengubahan AI dan dikecualikan dari skor similarity.
+2. **Deteksi Gaya Sitasi:** Mengenali pola **APA 7th** `(Santoso, 2024)`, **Harvard**, dan **IEEE** `[1]`, termasuk format `et al.`, `dkk.`, dan multi-sitasi.
+3. **Pemeriksaan Integritas Sitasi:**
+   - **Pustaka Hilang (`missing_references`):** Dikutip di naskah, tapi tidak ada di Daftar Pustaka.
+   - **Pustaka Tidak Dipakai (`unused_references`):** Ada di Daftar Pustaka, tapi tidak pernah dikutip di naskah.
+   - **Duplikat (`duplicate_references`)** & **Ketidaksesuaian Metadata (`metadata_mismatches`)**.
+4. **Deteksi Kutipan Langsung (`extractDirectQuotations`):** Menangkap teks di dalam tanda petik `"..."` / `“...”`, mengecek apakah ada sitasi dan nomor halaman di dekatnya, lalu melindunginya dari parafrase otomatis.
+5. **Verifikasi Daring Gratis (`academicSources.js`):** Memverifikasi DOI maupun judul/penulis entri daftar pustaka ke API gratis **Crossref, OpenAlex, Unpaywall, Semantic Scholar, DOAJ, dan PubMed Central**, lengkap dengan status (`Verified`, `Partially Verified`, `Metadata Mismatch`, `Not Found`) dan tautan sumber yang bisa diklik.
+
+### 3D. Mesin Kemiripan / Similarity Multi-Sumber (`similarity.js`, `sourceFetcher.js`)
+1. **Pemeriksaan Internal Dokumen:**
+   - **Duplikasi Paragraf Penuh (`repeated_paragraph`)**
+   - **Kemiripan Paragraf Tinggi (`paragraph_overlap`)** menggunakan *3-gram/4-gram containment* & *cosine overlap*
+   - **Kalimat Berulang Identik (`repeated_sentence`)**
+   - **Frasa 5 Kata Berulang (`exact_phrase_matching`)** — mengecualikan frasa akademik umum seperti *"penelitian ini bertujuan untuk"*.
+2. **Pencarian Sumber Eksternal Paralel & Gratis (`discoverMultiSources`):**
+   - Mengumpulkan korpus pembanding dari 4 sumber:
+     1. File referensi tambahan (jika user mengunggah `reference_files`).
+     2. Tautan URL yang tertulis di dalam dokumen (diambil lewat `sourceFetcher.js` dengan **proteksi SSRF ketat** yang memblokir `localhost`, IP privat, dan metadata cloud).
+     3. Abstrak/teks dari sumber sitasi yang sudah terverifikasi.
+     4. **Pencarian Independen Paralel** menggunakan hingga 5 kueri kata kunci distingtif lintas paragraf (awal, tengah, akhir) yang sudah dibersihkan dari *stopwords* Indonesia & Inggris, dikirim serentak (`Promise.allSettled`) ke:
+        - **OpenAlex API** (mencakup banyak jurnal Indonesia SINTA/Garuda & internasional)
+        - **Semantic Scholar API**
+        - **Crossref Works API**
+     - Menggunakan *time budget* internal (`maxBudgetMs`) sehingga bila salah satu API eksternal lambat, **hasil dari API lain yang sudah selesai tetap dipertahankan** (tidak dibuang).
+3. **Algoritma Pencocokan & Pengelompokan *Turnitin-Style*:**
+   - Mengecek tiap kalimat dan paragraf dengan: *normalized exact match*, *3-gram & 5-gram containment*, *Jaccard similarity*, *Longest Common Phrase (LCP)*, dan *Cosine Overlap* (memisahkan kemiripan leksikal vs kemiripan semantik).
+   - Kalimat-kalimat berurutan dalam satu paragraf yang cocok dengan sumber sama otomatis digabungkan menjadi **blok paragraf utuh** agar tidak terpecah-pecah.
+   - Membedakan status: `unattributed_overlap` (kecocokan kuat tanpa sitasi), `close_paraphrase` (indikasi *patchwriting*), `direct_quotation`, `properly_cited`, dan `semantic_similarity`.
+4. **Integrasi ke Skor Similarity Utama:**
+   - Jika ditemukan kecocokan pada korpus pembanding (`corpus_similarity_percent > 0`), skor similarity utama digabung dengan sinyal baru `external_corpus_match` sehingga angka di layar mencerminkan pengulangan internal sekaligus kecocokan eksternal.
 
 ---
 
-## 5. Riwayat, Bandingkan, Detail Dokumen, & Retensi Otomatis
+## 5. Tahap 4 — Mesin AI Penyuntingan & Parafrase Mendalam
 
-- **Riwayat (`/riwayat`, `HistoryView.vue`):** Menampilkan daftar semua dokumen yang pernah dianalisis user (hanya milik akun sendiri — dicek `user_id` di setiap endpoint). Bisa cari, ganti judul (`renameDocument`), atau hapus permanen (`deleteDocuments`, ikut menghapus file binary aslinya).
-- **Detail Dokumen (`/dokumen/:id`, `DocumentDetailView.vue`):** Melihat ringkasan, skor, metadata preservasi, dan tombol unduh ulang.
-- **Bandingkan (`/bandingkan/:id`, `CompareView.vue`):** Menampilkan perbandingan teks asli vs teks setelah revisi secara berdampingan.
-- **Halaman Akun (`/akun`, `AccountView.vue`):** Profil user, sisa saldo token, riwayat transaksi token & pembelian.
-- **Pembersihan Otomatis 30 Hari (`server/src/services/retention.js`):** Dokumen otomatis kedaluwarsa setelah 30 hari dan dibersihkan beserta file aslinya agar penyimpanan tetap hemat.
+**File terkait:** `server/src/services/chunk.js`, `server/src/services/prompts/writingEngine.js`, `server/src/services/aiProvider.js`, `server/src/services/aiModelRegistry.js`, `server/src/services/aiQuota.js`
+
+### A. Pemecahan Teks (`chunk.js` → `splitForAi`)
+- Naskah panjang dipecah menjadi beberapa *chunk* (sekitar 2.800 karakter per chunk di Vercel) tepat di batas paragraf atau kalimat.
+- Setiap chunk menyimpan `offset` karakter aslinya sehingga posisi temuan dari chunk ke-2, ke-3, dst. bisa dikembalikan ke koordinat dokumen utuh tanpa selisih 1 karakter pun.
+
+### B. Perakitan Bukti & Prompt Modular (`services/prompts/`)
+1. **Bukti Deterministik (`buildEvidenceBrief`):** Server merangkum frasa berulang, pembuka berulang, kata dominan, serta hingga **14 bagian teks ber-similarity tinggi** (`WAJIB-PARAFRASE-SIMILARITY`) lalu menyuntikkannya ke prompt agar AI tahu persis bagian mana yang wajib diperbaiki.
+2. **Modul Aturan Prompt (`writingEngine.js`):**
+   - `semanticPreservation.js`: larangan mengubah makna, angka, tanggal, nama, rumus, istilah teknis, dan sitasi.
+   - `indonesianEydSkill.js`: kaidah **EYD V / KBBI** (peluluhan K-T-S-P, kata depan *di/ke*, anti-pleonasme).
+   - `antiAiSlop.js`: daftar pola klise AI (*"Dalam era perkembangan teknologi saat ini"*, *"tidak dapat dipungkiri bahwa"*, dll.).
+   - `humanizeText.js`: menjaga suara penulis agar alami, tidak kaku.
+   - `profiles/index.js`: aturan gaya spesifik sesuai profil tulisan yang terdeteksi.
+   - **Instruksi Penurunan Similarity Maksimal:** AI diinstruksikan melakukan **audit per paragraf** dan menangkap **kalimat utuh atau paragraf penuh** untuk melakukan **parafrase struktural mendalam** (mengubah susunan klausa, aktif/pasif, pembuka kalimat, dan pilihan diksi alami) — bukan sekadar menukar 1–2 kata — agar irisan n-gram turun drastis.
+3. **Batas Keamanan Anti *Prompt-Injection*:** Seluruh teks dokumen user dibungkus di dalam delimiter `<<< ... >>>` dengan instruksi ketat bahwa isinya adalah **data tidak terpercaya**, bukan perintah sistem.
+
+### C. Pengiriman Paralel & Failover 100% Gratis (`aiProvider.js`)
+- `mapLimit` mengirim hingga **3 chunk secara paralel** agar proses cepat.
+- **Kebijakan Nol Biaya (`STRICT_FREE_AI_ONLY=true`):** Hanya mengizinkan model gratis terverifikasi. Jika model utama sibuk (`429`/`503`), macet (*stalling stream*), atau habis kuota, sistem otomatis berpindah (*failover*) ke model gratis cadangan:
+  - OpenRouter gratis (`particle-1:free` → `ernie-5.5-flash-preview:free` → `ling-3.2-flash:free` → `openrouter/free`) → Google Gemini Free (`gemini-3.1-flash-lite`).
 
 ---
 
-## 6. Infrastruktur, Env, OCI, OCR, & Fungsi Docker
+## 6. Tahap 5 — Kalibrasi, Validasi Anti-Halusinasi, KBBI, & Peringkat
 
-### Jangan Sampai Ketukar (Istilah yang Mirip)
-- **OCI (Oracle Cloud Infrastructure Object Storage):** **Gudang file di cloud** (kuota gratis 20 GB) untuk menyimpan file asli `.docx`/`.pdf` supaya tidak hilang dan tidak memenuhi database. Pilihan alternatif di `fileStore.js`: **PostgreSQL** (default di Vercel, batas aman 700 MB) atau **Cloudflare R2**.
-- **OCR Tesseract (`tesseract.js`):** **Mesin pembaca huruf di dalam gambar** untuk mengubah PDF hasil scan/foto menjadi teks biasa (pakai kamus `ind.traineddata` & `eng.traineddata`).
+**File terkait:** `server/src/services/aiProvider.js` (`calibrateIssues`), `server/src/services/aiValidate.js`, `server/src/services/kbbiChecker.js`
 
-### Fungsi Docker di Proyek Ini (`converter-service/`)
-- **Apa itu Docker?** Bayangkan Docker seperti **kotak kontainer siap pakai** yang sudah membungkus sistem operasi kecil + semua software yang dibutuhkan aplikasi di dalamnya.
-- **Kenapa ada `converter-service/Dockerfile`?**
-  - Vercel (tempat web utama jalan) cuma bisa menjalankan Node.js ringan — tidak bisa install **Python (`pdf2docx`)** dan **LibreOffice**.
-  - Dengan Docker, kita membungkus **Python 3.11 + `pdf2docx` + LibreOffice + FastAPI** ke dalam 1 paket kontainer (`converter-service/`).
-  - Hasilnya **portabel**: suatu saat kamu punya VPS sendiri atau server Docker gratisan/berbayar mana pun, tinggal jalankan 1 perintah `docker build` & `docker run`, lalu isi `CONVERTER_SERVICE_URL` + `CONVERTER_SERVICE_SECRET` di Vercel — tanpa perlu install manual satu-satu di server.
+1. **Kalibrasi Posisi Otomatis (`calibrateIssues`):**
+   - AI tidak disuruh menghitung indeks karakter (karena LLM sering salah hitung angka indeks). AI cukup menyalin kutipan `"text"` persis (*verbatim*), lalu server mencari posisi `start` dan `end` yang akurat pada chunk (termasuk toleransi selisih spasi).
+2. **Validasi Ketat (`validateAiIssues`):**
+   - Kategori wajib salah satu dari **6 kategori resmi**:
+     1. `repetition` (Pengulangan Kata)
+     2. `sentence_pattern` (Pola Kalimat)
+     3. `uniform_structure` (Struktur Seragam)
+     4. `transition` (Transisi)
+     5. `formality` (Tingkat Formalitas)
+     6. `style_consistency` (Konsistensi Gaya)
+   - Wajib memenuhi `originalText.slice(start, end) === text`. Jika meleset 1 huruf saja, temuan langsung dibuang (*anti-halusinasi*).
+3. **Skor Risiko (`riskScore`):**
+   - Mengubah angka (`+2`), menghilangkan nama proper di tengah kalimat (`+2`), saran terlalu panjang/pendek ekstrem (`+1`).
+   - Jika skor `>= 2`, saran ditandai `needs_manual_review = true` (perlu cek manual).
+   - Huruf kapital di awal kalimat berikutnya (setelah `. ! ? : ;`) **diabaikan** dari cek nama proper agar parafrase multi-kalimat tidak salah ditandai cek manual.
+4. **Proteksi Area Terlarang:**
+   - Membuang otomatis setiap saran yang jatuh di dalam **Daftar Pustaka**, **kutipan langsung**, **paragraf Inggris utuh**, atau **baris struktural** (judul BAB/caption) — kecuali perbaikan ejaan/typo KBBI.
+5. **Pemeriksa Ejaan KBBI/EYD V Lokal (`kbbiChecker.js`):**
+   - Menjalankan kamus lokal kata tidak baku Indonesia (`analisa → analisis`, `sistim → sistem`, `praktek → praktik`, `aktifitas → aktivitas`, dll.) dengan **0 biaya AI**, lalu menggabungkannya tanpa menimpa rentang yang sudah ditandai AI.
+6. **Peringkat Bukti (`rankIssues`):**
+   - Mengurutkan semua temuan (maksimal **200 temuan**) secara objektif berdasarkan jumlah kemunculan di dokumen, sebaran lintas paragraf, dan panjang frasa.
 
-### Di Mana Semua Rahasia & Pengaturan Disimpan?
-- **Lokal (komputer ini):** di `server/.env` (masuk `.gitignore`, tidak ikut ke GitHub).
-- **Web Live (Production):** di **Dashboard Vercel → Project → Settings → Environment Variables** (mis. `DATABASE_URL`, `JWT_ACCESS_SECRET`, `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_API_KEY`, `MIDTRANS_SERVER_KEY`, `GOOGLE_CLIENT_ID`, `MAIL_*`).
-- **Cache dev lokal:** folder `server/.data/uploads/` hanya dipakai saat mode development lokal (diabaikan Git dan tidak dipakai di Vercel production).
+---
+
+## 7. Tahap 6 — Tampilan Hasil Interaktif, Sorotan 7 Warna, & Penurunan Similarity
+
+**File terkait:** `src/views/ResultView.vue`, `src/utils/highlightMarks.js`, `src/components/HighlightedText.vue`, `src/components/DocumentPreview.vue`, `src/utils/revisionHighlight.js`, `server/src/services/postRevision.js`, `server/src/routes/documents.js`
+
+### A. Penyimpanan Dokumen & File Asli
+- Data teks, statistik, dan daftar temuan disimpan ke **PostgreSQL (Neon)** di tabel `documents`, `analysis_results`, dan `issues`.
+- Berkas unggahan asli (`.docx`/`.pdf`) disimpan secara **immutable** (tidak pernah ditimpa) melalui `fileStore.js` agar template asli selalu utuh saat pratinjau maupun unduhan.
+
+### B. 7 Warna Laporan Analisis (Teks & Template PDF/DOCX)
+Baik pada mode **Sorotan Teks** (`HighlightedText.vue`) maupun mode **Template PDF / DOCX** (`DocumentPreview.vue` yang mengambil berkas gratis lewat `GET /api/documents/:id/preview`), RUNUT memakai satu sumber kebenaran (`src/utils/highlightMarks.js`) untuk menandai **7 kelompok warna**:
+
+| Warna | Grup | Arti |
+| --- | --- | --- |
+| Biru | `ai` | Indikator Gaya AI (Pola Kalimat, Struktur Seragam, Transisi, Konsistensi Gaya) |
+| Ungu | `formality` | Ejaan & Formalitas (KBBI / EYD V) |
+| Kuning / Okre | `sim` | Kemiripan Umum & Pengulangan |
+| Merah | `strong` | Kecocokan Kuat Tanpa Sitasi |
+| Oranye | `citation` | Masalah Sitasi & Daftar Pustaka |
+| Hijau | `safe` | Aman / Kutipan Bersitasi Benar (dan saran yang sudah diterapkan pada tab Perbaikan) |
+| Abu-abu | `neutral` | Ungkapan Umum / Bagian Dikecualikan (Daftar Pustaka) |
+
+### C. Cara Kerja Sorotan & Navigasi 2 Arah pada Template PDF & DOCX
+- **Pada Template PDF:** `pdfjs-dist` mengekstrak koordinat bounding box teks tiap halaman (`page.getTextContent()`), lalu `highlightMarks.js` mencocokkan teks temuan memakai indeks ternormalisasi (`buildNormalizedIndex` + `findMatchInNormalizedIndex`) yang tahan terhadap pemotongan baris, spasi ganda, *smart quotes*, dan *ligature*. Hasilnya digambar sebagai overlay `<mark>` berbasis persentase tepat di atas `<canvas>` PDF.
+- **Pada Template DOCX:** Setelah `docx-preview` selesai merender DOM halaman Word, `DocumentPreview.vue` memetakan seluruh *text node*, mencocokkan temuan dengan indeks ternormalisasi yang sama, lalu membungkus rentang teks dengan `<mark>` reversibel (dibersihkan & diterapkan ulang otomatis tanpa merusak tabel/logo/format).
+- **Navigasi Interaktif 2 Arah:**
+  - Klik salah satu dari **7 tombol Warna Laporan Analisis** → langsung melompat ke sorotan warna tersebut di halaman PDF/DOCX dan meredupkan warna lain.
+  - Klik kartu **Temuan** (atau panah Atas/Bawah) → langsung menggulir ke lokasi `#m-<id>` di teks maupun halaman PDF/DOCX dengan ring aktif `#FF3000`.
+  - Klik sorotan langsung di halaman PDF/DOCX → otomatis memilih kartu saran yang sesuai di panel **Temuan**.
+
+### D. Menerapkan Revisi & Penurunan Similarity Maksimal
+- Di bagian atas panel **Temuan**, tersedia tombol **Terapkan Semua (N)** (menerapkan semua saran aman sekaligus) dan tombol **Cek Manual (N)** (dengan konfirmasi eksplisit untuk saran yang menyentuh angka/nama/istilah), atau terima/tolak per kartu (`PATCH /api/documents/:id/issues`).
+- **Pemetaan Koordinat Real-Time (`projectIssuesToRevised`, `projectStatsToRevised`):** Saat revisi diterapkan, posisi seluruh sorotan, sitasi, dan daftar pustaka bergeser otomatis mengikuti perubahan panjang teks, sementara temuan similarity yang sudah diperbaiki otomatis hilang.
+- **Perhitungan Skor Pasca-Revisi (`computePostRevisionScores` di frontend & `computeBackendPostRevision` di backend):**
+  - Menghitung ulang metrik teks hasil revisi, rasio temuan similarity yang terselesaikan (`resolvedSimRatio`), serta tingkat kebaruan struktur/diksi parafrase (*rewrite novelty* berbasis perbedaan kata & *bigram*).
+  - Semakin banyak temuan diterapkan dengan parafrase yang kuat, skor **Similarity** dan **Indikator Gaya AI** turun secara proporsional dan maksimal (hingga masuk zona **Aman <20%**), dan angka ini **sinkron** antara tampilan layar, tab **Ringkasan (Sesudah Revisi)**, dan **Laporan Analisis** yang diunduh.
+
+---
+
+## 8. Tahap 7 — Ekspor: Dokumen Revisi vs Laporan Analisis + QR Sertifikat
+
+**File terkait:** `server/src/routes/documents.js`, `server/src/services/docxEditor.js`, `server/src/services/pdfEditor.js`, `server/src/services/templatePreservationEngine.js`, `server/src/services/reports/analysisReportService.js`, `server/src/services/reports/reportPdfService.js`, `server/src/services/reports/reportDocxService.js`, `server/src/services/reports/certificateService.js`, `src/views/VerifyCertificateView.vue`
+
+### A. Dokumen Revisi · 1 Token (Template Asli Utuh, 0% Watermark)
+- Menggunakan transaksi unduhan **2-Fase (*Reserve → Save → Commit / Cancel*)**: token ditahan sementara saat file disiapkan; baru dipotong permanen setelah file berhasil tersimpan di perangkat user (jika dibatalkan, token kembali).
+- **`.DOCX`:** `docxEditor.js` & `templatePreservationEngine.js` hanya mengubah isi node teks `<w:t>` yang disetujui pada file `.docx` asli, lalu memverifikasi *structural fingerprint* (logo, halaman sampul, header/footer, tabel, margin, daftar pustaka tetap 100% utuh).
+- **`.PDF`:** `pdfEditor.js` mengedit teks secara *in-place* dan mengecek kemiripan visual (`comparePdfVisually`). Jika suatu suntingan berisiko merusak layout (overflow/font subset/PDF scan), sistem menolak suntingan berisiko tersebut dan menjaga PDF asli tetap utuh.
+- **Bersih total:** Dokumen revisi milik user **tidak pernah** diberi watermark, logo, maupun metadata pembuat RUNUT.
+
+### B. Laporan Analisis · 1 Token (Dengan Logo RUNUT + QR Sertifikat Verifikasi)
+Terpisah dari dokumen revisi, user dapat mengunduh **Laporan Analisis PDF** atau **Laporan Analisis DOCX** (serta **Salinan Asli Beranotasi**) yang berfungsi sebagai **bukti pemeriksaan resmi**:
+1. **Logo Resmi RUNUT** dirender tajam oleh `certificateService.js` menggunakan `@napi-rs/canvas` (mengikuti geometri resmi `public/images/logo.svg`).
+2. **Kartu Sertifikat Bukti Pemeriksaan** memuat:
+   - **ID Sertifikat** (`RNT-YYYY-XXXXXXXXXX`)
+   - **Sidik Jari Dokumen (SHA-256)**
+   - **Skor Similarity & Indikator AI** (termasuk penurunan sebelum → sesudah revisi)
+   - **Jumlah Kata & Revisi Diterapkan** serta **Waktu Pemeriksaan**
+3. **QR Code Verifikasi Daring (100% Gratis & Offline):**
+   - Dibuat memakai library **`qrcode`** (MIT) berisi URL verifikasi publik bertanda tangan kriptografi **HMAC-SHA256** (`https://runut-web.vercel.app/#/verifikasi?c=<signedToken>`).
+   - Saat dosen/penilai memindai QR tersebut dari HP, browser langsung membuka halaman publik **`/verifikasi`** (`VerifyCertificateView.vue`) yang memanggil **`GET /api/verify`** tanpa perlu login — menampilkan status **`TERVERIFIKASI ASLI`** (atau menolak otomatis bila kode sertifikat diubah/dipalsukan).
+
+---
+
+## 9. Ringkasan Semua Teknologi & Library yang Dipakai di Fitur Analisis (100% Gratis)
+
+| Bagian | Library / Layanan | Lisensi / Biaya | Peran di Fitur Analisis |
+| --- | --- | --- | --- |
+| **Frontend UI** | Vue 3, Vite 5, Tailwind CSS | MIT (Gratis) | Editor analisis, tab hasil, panel temuan, halaman verifikasi QR |
+| **Pratinjau PDF (Browser)** | `pdfjs-dist` | Apache 2.0 (Gratis) | Render halaman PDF ke `<canvas>` + ekstrak koordinat sorotan 7 warna |
+| **Pratinjau DOCX (Browser)** | `docx-preview` + `jszip` | MIT (Gratis) | Render kertas A4 Word (logo, margin, tabel) + sorotan DOM 7 warna |
+| **Upload & Keamanan** | `multer`, `helmet`, `express-rate-limit` | MIT (Gratis) | Upload memori 5 MB, header keamanan CSP, pembatasan rate |
+| **Baca & Edit DOCX** | `jszip`, `@xmldom/xmldom`, `mammoth`, `docx` | MIT / BSD (Gratis) | Ekstraksi teks, edit in-place jaga template, buat Laporan DOCX |
+| **Baca, Edit, & Buat PDF** | `pdfjs-dist`, `pdf-lib`, `@napi-rs/canvas` | Apache 2.0 / MIT (Gratis) | Ekstraksi teks, edit in-place, validasi visual, buat Laporan PDF |
+| **OCR PDF Scan** | `tesseract.js` | Apache 2.0 (Gratis) | Membaca teks dari PDF hasil pindai gambar (`ind+eng`) |
+| **Konversi `.DOC` Lama** | LibreOffice (headless) | MPL 2.0 (Gratis) | Konversi `.doc` lama ke `.docx` & `.docx` ke `.pdf` |
+| **Sitasi & Similarity Eksternal** | OpenAlex, Crossref, Semantic Scholar, Unpaywall, DOAJ, PMC | API Publik Gratis | Verifikasi DOI/daftar pustaka & pencarian korpus pembanding paralel |
+| **Penyuntingan AI** | OpenRouter (`:free`) & Google Gemini Free | Free Tier (Gratis) | Audit per paragraf, anti-AI-slop, & parafrase struktural mendalam |
+| **Sertifikat & QR Code** | `qrcode` + Node `crypto` (HMAC-SHA256) | MIT / Built-in (Gratis) | Membuat QR verifikasi offline & tanda tangan digital anti-pemalsuan |
+| **Database & File Store** | PostgreSQL (Neon Free) + `pg` | Free Tier (Gratis) | Simpan dokumen, analisis, temuan, token atomik, & file template asli |
