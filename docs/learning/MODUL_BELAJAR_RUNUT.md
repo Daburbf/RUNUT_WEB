@@ -172,6 +172,24 @@ Semua proses di tahap ini berjalan di server menggunakan **JavaScript murni + al
 
    - **Aturan kejujuran & legalitas:** RUNUT **tidak pernah** melakukan *scraping* ilegal atau menembus *paywall* jurnal berbayar. Jika artikel terkunci *paywall*, RUNUT menandai statusnya secara jujur sebagai `Paywalled` atau `Metadata Only`.
 
+### 3C-Tambahan: Mana yang Korpus/Kamus Lokal (Bukan API) vs Mana yang REST API?
+
+Agar tidak bingung saat presentasi atau tanya-jawab, ini pembagian tegasnya di kode RUNUT:
+
+1. **Korpus Dokumen Plagiarisme Lokal Bawaan: `0 dokumen`**
+   - RUNUT **tidak** menyimpan database jutaan jurnal/skripsi lokal di server (agar ringan, legal, dan 100% gratis di Vercel).
+2. **Data & Kamus Lokal di Dalam Kode Server (Bukan API — jalan langsung di memori, 0 ms, tanpa internet):**
+   - **243 kata tidak baku KBBI / EYD V** (+ aturan kata depan *di/ke*, awalan pasif, & pleonasme) di `server/src/services/kbbiChecker.js`.
+   - **40 frasa klise AI** (**27 Bahasa Indonesia** + **13 Bahasa Inggris**) di `server/src/services/prompts/antiAiSlop.js`.
+   - **13 frasa akademik umum** yang dikecualikan dari similarity di `server/src/services/similarity.js`.
+3. **Korpus Pembanding Dinamis per Sesi (Bukan API):**
+   - **Internal dokumen user sendiri** (cek pengulangan paragraf, kalimat, & frasa 5-gram).
+   - **File referensi opsional** yang ikut diunggah user (`reference_files`, maks 5 file).
+   - **URL publik di dalam dokumen user** (maks 4 URL langsung di-`fetch` sebagai halaman HTML, TXT, atau PDF publik dengan proteksi SSRF).
+4. **Sumber Eksternal dari Internet (Semuanya REST API Publik Gratis via `fetch()`):**
+   - **Untuk Similarity:** **OpenAlex**, **Semantic Scholar**, dan **Crossref** (semuanya REST API berformat JSON).
+   - **Untuk Verifikasi Sitasi & DOI:** **OpenAlex, Crossref, Semantic Scholar, Unpaywall, DOAJ, PubMed Central (NCBI), Europe PMC, DataCite, Open Library** (REST API JSON) serta **arXiv** (REST API XML).
+
 ### 3D. Mesin Kemiripan / Similarity Multi-Sumber (`similarity.js`, `sourceFetcher.js`)
 1. **Pemeriksaan Internal Dokumen (Membandingkan Teks dengan Dirinya Sendiri):**
    - **Duplikasi Paragraf Penuh (`repeated_paragraph`):** Menangkap 2 paragraf yang sama persis.
