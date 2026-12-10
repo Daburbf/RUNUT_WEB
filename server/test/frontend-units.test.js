@@ -244,3 +244,95 @@ test('FE-08: ResultView merender HighlightedText berwarna pada tab Perbaikan & t
   assert.ok(!/function pickFromCard\([^)]*\)\s*\{[^}]*tab\.value\s*=\s*'asli'/s.test(resultViewSrc), 'pickFromCard tidak boleh memindahkan user keluar dari tab Perbaikan ke tab Asli');
   assert.ok(!/function locate\([^)]*\)\s*\{[^}]*tab\.value\s*=\s*'asli'/s.test(resultViewSrc), 'locate tidak boleh memindahkan user keluar dari tab Perbaikan ke tab Asli');
 });
+
+test('FE-09: computePostRevisionScores menurunkan similarity secara maksimal ke zona Aman saat seluruh saran diterapkan', () => {
+  const original = 'Pembelajaran mesin berbasis transformator meningkatkan akurasi klasifikasi dokumen ilmiah. Pembelajaran mesin berbasis transformator meningkatkan akurasi klasifikasi dokumen ilmiah.';
+  const s1 = 0;
+  const e1 = 'Pembelajaran mesin berbasis transformator meningkatkan akurasi klasifikasi dokumen ilmiah.'.length;
+  const s2 = original.indexOf('Pembelajaran mesin', e1);
+  const e2 = original.length;
+
+  const baseStats = {
+    scores: {
+      similarity: {
+        percent: 72,
+        label: 'Similarity',
+        signals: [
+          { key: 'external_corpus_match', label: 'Kecocokan sumber pembanding', percent: 70 },
+          { key: 'repeat_content', label: 'Kata isi yang berulang', percent: 75 },
+          { key: 'repeat_phrase', label: 'Frasa yang berulang', percent: 68 },
+          { key: 'repeat_opening', label: 'Pembuka kalimat yang berulang', percent: 60 },
+        ],
+      },
+      ai_usage: {
+        percent: 64,
+        label: 'Penggunaan AI',
+        signals: [
+          { key: 'sentence_uniformity', label: 'Panjang kalimat seragam', percent: 65 },
+          { key: 'repeat_opening', label: 'Pembuka berulang', percent: 60 },
+        ],
+      },
+    },
+    similarity_report: {
+      corpus_similarity_percent: 70,
+      findings: [
+        { category: 'unattributed_overlap', start_pos: s1, end_pos: e1, original_passage: original.slice(s1, e1) },
+        { category: 'repeated_phrase', start_pos: s2, end_pos: e2, original_passage: original.slice(s2, e2) },
+      ],
+    },
+  };
+
+  const issues = [
+    {
+      id: 'sim-1',
+      category: 'repetition',
+      start_pos: s1,
+      end_pos: e1,
+      snippet: original.slice(s1, e1),
+      suggestion: 'Arsitektur transformator terbukti memperbaiki ketepatan pengelompokan naskah riset secara konsisten.',
+      decision: 'applied',
+    },
+    {
+      id: 'sim-2',
+      category: 'sentence_pattern',
+      start_pos: s2,
+      end_pos: e2,
+      snippet: original.slice(s2, e2),
+      suggestion: 'Pendekatan pemodelan bahasa modern tersebut turut mempercepat evaluasi artikel ilmiah di berbagai bidang.',
+      decision: 'applied',
+    },
+  ];
+
+  const proj = projectIssuesToRevised(original, issues);
+  const nextStats = projectStatsToRevised(baseStats, proj);
+  const res = computePostRevisionScores({
+    originalText: original,
+    revisedText: proj.revisedText,
+    originalStats: baseStats,
+    issues,
+  });
+
+  assert.equal(nextStats.similarity_report.corpus_similarity_percent, 0);
+  assert.ok(res.scores.similarity.percent < 20, `Similarity seharusnya turun ke zona Aman (<20%), dapat ${res.scores.similarity.percent}%`);
+  assert.ok(res.scores.similarity.delta <= -50, `Penurunan similarity seharusnya maksimal, dapat ${res.scores.similarity.delta}%`);
+  assert.ok(res.scores.ai_usage.percent < 20, `Indikator AI seharusnya turun signifikan, dapat ${res.scores.ai_usage.percent}%`);
+});
+
+test('FE-10: Pratinjau dokumen asli PDF/DOCX, proteksi kertas putih dark mode, dan rute verifikasi QR tersedia', () => {
+  assert.ok(fs.existsSync(path.join(rootDir, 'src/components/DocumentPreview.vue')), 'DocumentPreview.vue harus ada');
+  assert.ok(fs.existsSync(path.join(rootDir, 'src/views/VerifyCertificateView.vue')), 'VerifyCertificateView.vue harus ada');
+
+  const analyzeSrc = fs.readFileSync(path.join(rootDir, 'src/views/AnalyzeView.vue'), 'utf8');
+  assert.ok(analyzeSrc.includes('DocumentPreview'), 'AnalyzeView harus memakai DocumentPreview');
+  assert.ok(analyzeSrc.includes('Pratinjau Dokumen'), 'AnalyzeView harus menyediakan mode Pratinjau Dokumen');
+
+  const resultSrc = fs.readFileSync(path.join(rootDir, 'src/views/ResultView.vue'), 'utf8');
+  assert.ok(resultSrc.includes('DocumentPreview'), 'ResultView harus mendukung pratinjau template');
+  assert.ok(resultSrc.includes('Logo &amp; QR'), 'ResultView harus menandai Laporan Analisis memiliki Logo & QR');
+
+  const routerSrc = fs.readFileSync(path.join(rootDir, 'src/router/index.js'), 'utf8');
+  assert.ok(routerSrc.includes("'/verifikasi'"), 'Router harus memiliki rute publik /verifikasi untuk QR sertifikat');
+
+  const mainCss = fs.readFileSync(path.join(rootDir, 'src/assets/main.css'), 'utf8');
+  assert.ok(mainCss.includes('.runut-paper-sheet'), 'main.css harus melindungi kertas pratinjau agar tetap putih di dark mode');
+});

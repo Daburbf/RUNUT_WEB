@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import BaseButton from '../components/BaseButton.vue'
+import DocumentPreview from '../components/DocumentPreview.vue'
 import { auth } from '../store/auth'
 import {
   MIN_ANALYSIS_WORDS,
@@ -23,7 +24,12 @@ const error = ref('')
 const autoFilledTitle = ref('')
 const serverLanguageCheck = ref(null)
 const lastEstimatedText = ref('')
+const viewMode = ref('text') // 'preview' | 'text'
 let alive = true
+
+const canPreviewFile = computed(() => Boolean(
+  file.value && /\.(pdf|docx)$/i.test(String(file.value.name || '')),
+))
 
 const FE_ID_WORDS = new Set([
   'yang', 'dan', 'di', 'ke', 'dari', 'untuk', 'pada', 'dengan', 'dalam', 'adalah', 'ini', 'itu',
@@ -161,9 +167,42 @@ function checkIndonesianFocusLocal(rawText) {
   return { allowed: true, isPartialEnglish, skippedEnglishParagraphs, reason: '' }
 }
 
-onMounted(() => {
+onMounted(async () => {
   auth.refreshProfile()
-  hydratePendingFile()
+  const restored = await hydratePendingFile()
+  if (!alive || !restored) return
+  if (/\.(pdf|docx)$/i.test(String(restored.name || ''))) {
+    viewMode.value = 'preview'
+  }
+  // Cegah kondisi badge file tampil namun teks editor kosong (mis. buka tab baru saat file masih di IndexedDB)
+  if (!String(text.value || '').trim()) {
+    extracting.value = true
+    try {
+      const est = await estimateJob({ file: restored })
+      if (!alive) return
+      if (typeof est.extracted_text === 'string') {
+        lastEstimatedText.value = est.extracted_text
+        text.value = est.extracted_text
+      }
+      serverLanguageCheck.value = est.language_check || null
+      if (!title.value.trim()) {
+        const nextTitle = est.title || restored.name.replace(/\.(txt|doc|docx|pdf)$/i, '')
+        title.value = nextTitle
+        autoFilledTitle.value = nextTitle
+      }
+      if (est.balance !== undefined) {
+        auth.setBalance(est.balance)
+      }
+    } catch {
+      // Bila file tersimpan sudah tidak valid, lepaskan agar tidak meninggalkan badge kosong
+      if (alive) {
+        file.value = null
+        viewMode.value = 'text'
+      }
+    } finally {
+      if (alive) extracting.value = false
+    }
+  }
 })
 
 onBeforeUnmount(() => { alive = false })
@@ -295,8 +334,10 @@ async function onFile(e) {
     }
     // Pertahankan file asli (.doc/.docx/.pdf) di global store agar template dokumen dijaga utuh saat analisis & unduhan
     file.value = /\.(doc|docx|pdf)$/i.test(f.name) ? f : null
+    viewMode.value = /\.(docx|pdf)$/i.test(f.name) ? 'preview' : 'text'
   } catch (err) {
     error.value = err.message || 'Gagal membaca isi file. Pastikan file tidak rusak.'
+    viewMode.value = 'text'
   } finally {
     extracting.value = false
   }
@@ -316,6 +357,7 @@ function clearDraft() {
   title.value = ''
   text.value = ''
   file.value = null
+  viewMode.value = 'text'
   autoFilledTitle.value = ''
   lastEstimatedText.value = ''
   serverLanguageCheck.value = null
@@ -326,9 +368,10 @@ watch(() => text.value, (val) => {
   if (val !== lastEstimatedText.value) {
     serverLanguageCheck.value = null
   }
-  if (!String(val || '').trim() && autoFilledTitle.value && title.value === autoFilledTitle.value) {
+  if (!String(val || '').trim() && !extracting.value && autoFilledTitle.value && title.value === autoFilledTitle.value) {
     title.value = ''
     file.value = null
+    viewMode.value = 'text'
     autoFilledTitle.value = ''
   }
 })
@@ -396,42 +439,84 @@ watch(() => text.value, (val) => {
 
     <!-- Kotak Editor Utama yang Bersih & Lega -->
     <div class="mt-5 border border-black/30 bg-white">
-      <!-- Bar Judul Dokumen + Tombol Bersihkan -->
-      <div class="flex items-center justify-between gap-3 border-b border-black/15 px-4 py-3.5 sm:px-6">
+      <!-- Bar Judul Dokumen + Switcher Pratinjau/Teks + Tombol Bersihkan -->
+      <div class="flex flex-wrap items-center justify-between gap-3 border-b border-black/15 px-4 py-3.5 sm:px-6">
         <input
           id="doc-title-input"
           v-model="title"
           aria-label="Judul dokumen"
           placeholder="Judul dokumen (opsional)..."
-          class="w-full bg-transparent text-base font-bold uppercase tracking-tight placeholder:text-black/30 focus:outline-none sm:text-lg"
+          class="min-w-[180px] flex-1 bg-transparent text-base font-bold uppercase tracking-tight placeholder:text-black/30 focus:outline-none sm:text-lg"
         />
-        <span
-          v-if="file"
-          class="hidden shrink-0 items-center gap-1.5 border border-black bg-[#F2F2F2] px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider sm:inline-flex"
-          title="Dokumen asli dipertahankan untuk menjaga format saat diunduh"
-        >
-          <i class="fa-solid fa-shield-halved text-[#FF3000]"></i>{{ file.name }}
-        </span>
-        <button
-          v-if="text || file || title"
-          type="button"
-          class="swiss-snap-fast shrink-0 font-mono text-[11px] font-bold uppercase tracking-widest text-black/45 hover:text-[#FF3000]"
-          @click="clearDraft"
-        >
-          Hapus Teks
-        </button>
+        <div class="flex flex-wrap items-center gap-2">
+          <div
+            v-if="canPreviewFile"
+            class="inline-flex border border-black/25 bg-[#F4F4F4] p-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+            role="tablist"
+            aria-label="Mode tampilan dokumen"
+          >
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="viewMode === 'preview'"
+              :class="[
+                'px-2.5 py-1 transition-colors',
+                viewMode === 'preview' ? 'bg-black text-white' : 'text-black/65 hover:text-black',
+              ]"
+              @click="viewMode = 'preview'"
+            >
+              <i class="fa-regular fa-eye mr-1"></i>Pratinjau Dokumen
+            </button>
+            <button
+              type="button"
+              role="tab"
+              :aria-selected="viewMode === 'text'"
+              :class="[
+                'px-2.5 py-1 transition-colors',
+                viewMode === 'text' ? 'bg-black text-white' : 'text-black/65 hover:text-black',
+              ]"
+              @click="viewMode = 'text'"
+            >
+              <i class="fa-solid fa-align-left mr-1"></i>Mode Teks
+            </button>
+          </div>
+          <span
+            v-if="file"
+            class="hidden shrink-0 items-center gap-1.5 border border-black bg-[#F2F2F2] px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-wider sm:inline-flex"
+            title="Dokumen asli dipertahankan untuk menjaga format saat diunduh"
+          >
+            <i class="fa-solid fa-shield-halved text-[#FF3000]"></i>{{ file.name }}
+          </span>
+          <button
+            v-if="text || file || title"
+            type="button"
+            class="swiss-snap-fast shrink-0 font-mono text-[11px] font-bold uppercase tracking-widest text-black/45 hover:text-[#FF3000]"
+            @click="clearDraft"
+          >
+            Hapus Teks
+          </button>
+        </div>
       </div>
 
-      <!-- Area Tulis / Tempel -->
+      <!-- Area Pratinjau Dokumen Asli (PDF/DOCX) atau Area Tulis / Tempel -->
       <div class="relative">
+        <DocumentPreview
+          v-if="canPreviewFile && viewMode === 'preview'"
+          :file="file"
+          :file-name="file?.name || ''"
+          max-height="640px"
+          label="Pratinjau Template Dokumen Asli"
+          @switch-text="viewMode = 'text'"
+        />
         <textarea
+          v-else
           v-model="text"
           rows="14"
           placeholder="Tempel tulisanmu di sini atau klik 'Unggah File' di kanan atas..."
           class="w-full resize-y bg-transparent px-4 py-5 text-[15px] leading-8 focus:outline-none sm:px-6"
           @paste="onPaste"
         ></textarea>
-        <div v-if="extracting" class="absolute inset-0 flex items-center justify-center bg-white/90 font-mono text-xs font-bold uppercase tracking-widest">
+        <div v-if="extracting" class="absolute inset-0 z-10 flex items-center justify-center bg-white/90 font-mono text-xs font-bold uppercase tracking-widest">
           <i class="fa-solid fa-circle-notch fa-spin mr-2 text-[#FF3000]"></i>Mengekstrak teks dokumen...
         </div>
       </div>

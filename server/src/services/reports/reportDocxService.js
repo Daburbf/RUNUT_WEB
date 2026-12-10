@@ -1,7 +1,29 @@
-// Professional DOCX Analysis Report Generator.
-// Generates a clean, color-coded Word (.docx) analysis report with zero RUNUT
-// watermarks, promotional logos, or RUNUT creator metadata.
-import { Document, Packer, Paragraph, TextRun, HeadingLevel, ShadingType } from 'docx';
+// Professional DOCX Analysis Report & RUNUT Verification Certificate Generator.
+// Generates a structured, color-coded Word (.docx) analysis report with official RUNUT logo
+// and scannable verification QR code certificate.
+// Note: Revised user documents (/download) remain 100% watermark-free; only this separate
+// Analysis Report carries the RUNUT verification certificate and QR code.
+import {
+  Document,
+  Packer,
+  Paragraph,
+  TextRun,
+  ImageRun,
+  Table,
+  TableRow,
+  TableCell,
+  WidthType,
+  BorderStyle,
+  AlignmentType,
+  VerticalAlign,
+  HeadingLevel,
+  ShadingType,
+} from 'docx';
+import {
+  buildReportCertificate,
+  renderRunutLogoPng,
+  renderCertificateQrPng,
+} from './certificateService.js';
 
 const DOCX_HIGHLIGHT_MAP = {
   blue: { shading: 'DBEAFE', color: '1D4ED8' },
@@ -15,7 +37,21 @@ const DOCX_HIGHLIGHT_MAP = {
 export async function generateAnalysisReportDocx(report) {
   const children = [];
 
-  const h1 = (text) => new Paragraph({ text, heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 120 } });
+  const verification = report.verification || buildReportCertificate({
+    documentId: report.document_info?.document_id || '',
+    title: report.document_info?.title || 'Document',
+    wordCount: report.document_info?.word_count || 0,
+    similarityPercent: report.similarity_overview?.overall_similarity_percent ?? 0,
+    aiPercent: report.ai_indicator_overview?.flagged_text_percent ?? 0,
+    appliedCount: report.writing_quality_summary?.applied_count || 0,
+    totalIssues: report.writing_quality_summary?.total_issues || 0,
+    checkedAt: report.document_info?.analysis_date,
+  });
+
+  const logoPng = renderRunutLogoPng(192);
+  const qrPng = await renderCertificateQrPng(verification.verification_url, 240);
+
+  const h1 = (text) => new Paragraph({ text, heading: HeadingLevel.HEADING_1, spacing: { before: 220, after: 110 } });
   const h2 = (text) => new Paragraph({ text, heading: HeadingLevel.HEADING_2, spacing: { before: 200, after: 80 } });
   const kv = (label, value) => new Paragraph({
     spacing: { after: 60 },
@@ -25,9 +61,82 @@ export async function generateAnalysisReportDocx(report) {
     ],
   });
 
+  // 0. Official RUNUT Brand Header Table
+  children.push(new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 18, color: 'FF3000' },
+      bottom: { style: BorderStyle.SINGLE, size: 12, color: '111111' },
+      left: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+      right: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+      insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+      insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+    },
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            width: { size: 12, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: { top: 120, bottom: 120, left: 40, right: 80 },
+            children: [
+              new Paragraph({
+                children: [
+                  new ImageRun({
+                    data: logoPng,
+                    transformation: { width: 46, height: 46 },
+                    type: 'png',
+                  }),
+                ],
+              }),
+            ],
+          }),
+          new TableCell({
+            width: { size: 58, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            margins: { top: 120, bottom: 120, left: 40, right: 80 },
+            children: [
+              new Paragraph({
+                spacing: { after: 20 },
+                children: [new TextRun({ text: 'RUNUT', bold: true, size: 36, color: '111111' })],
+              }),
+              new Paragraph({
+                children: [
+                  new TextRun({
+                    text: 'OFFICIAL ANALYSIS REPORT & VERIFICATION CERTIFICATE',
+                    bold: true,
+                    size: 15,
+                    color: '555555',
+                  }),
+                ],
+              }),
+            ],
+          }),
+          new TableCell({
+            width: { size: 30, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            shading: { type: ShadingType.CLEAR, fill: '111111' },
+            margins: { top: 100, bottom: 100, left: 120, right: 120 },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                spacing: { after: 20 },
+                children: [new TextRun({ text: 'VERIFIED BY RUNUT', bold: true, size: 16, color: 'FF5533' })],
+              }),
+              new Paragraph({
+                alignment: AlignmentType.RIGHT,
+                children: [new TextRun({ text: verification.certificate_id, bold: true, size: 18, color: 'FFFFFF' })],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  }));
+
   // 1. Cover & Document Info
   children.push(h1('Document Analysis Report'));
-  children.push(new Paragraph({ children: [new TextRun({ text: report.document_info.title, bold: true, size: 28 })], spacing: { after: 160 } }));
+  children.push(new Paragraph({ children: [new TextRun({ text: report.document_info.title, bold: true, size: 28 })], spacing: { after: 140 } }));
   children.push(kv('Filename', report.document_info.filename));
   children.push(kv('Document Type', report.document_info.document_type));
   children.push(kv('Language', report.document_info.document_language));
@@ -35,6 +144,103 @@ export async function generateAnalysisReportDocx(report) {
   children.push(kv('Words Analyzed', report.document_info.word_count));
   children.push(kv('Paragraphs Analyzed', report.document_info.paragraph_count));
   children.push(kv('Analysis Date', report.document_info.analysis_date));
+
+  // 1B. Verification Certificate Box with Scannable QR Code
+  children.push(new Paragraph({ spacing: { before: 120, after: 40 }, children: [] }));
+  children.push(new Table({
+    width: { size: 100, type: WidthType.PERCENTAGE },
+    borders: {
+      top: { style: BorderStyle.SINGLE, size: 12, color: '111111' },
+      bottom: { style: BorderStyle.SINGLE, size: 12, color: '111111' },
+      left: { style: BorderStyle.SINGLE, size: 24, color: 'FF3000' },
+      right: { style: BorderStyle.SINGLE, size: 12, color: '111111' },
+      insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+      insideVertical: { style: BorderStyle.SINGLE, size: 6, color: 'E5E7EB' },
+    },
+    rows: [
+      new TableRow({
+        children: [
+          new TableCell({
+            width: { size: 74, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            shading: { type: ShadingType.CLEAR, fill: 'FAFAFA' },
+            margins: { top: 140, bottom: 140, left: 160, right: 140 },
+            children: [
+              new Paragraph({
+                spacing: { after: 60 },
+                children: [new TextRun({ text: 'SERTIFIKAT BUKTI PEMERIKSAAN RUNUT', bold: true, size: 20, color: 'FF3000' })],
+              }),
+              new Paragraph({
+                spacing: { after: 40 },
+                children: [
+                  new TextRun({ text: 'Certificate ID: ', bold: true, size: 18 }),
+                  new TextRun({ text: `${verification.certificate_id}   |   Status: ${verification.status}`, bold: true, size: 18, color: '111111' }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 40 },
+                children: [
+                  new TextRun({ text: 'Document Fingerprint (SHA-256): ', bold: true, size: 17 }),
+                  new TextRun({ text: `${verification.document_sha256_short}...`, size: 17, color: '374151' }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 40 },
+                children: [
+                  new TextRun({
+                    text: `Similarity: ${verification.similarity_percent}%   |   AI Indicators: ${verification.ai_indicator_percent}%   |   Revisions Applied: ${verification.revisions_applied}`,
+                    bold: true,
+                    size: 17,
+                    color: '111111',
+                  }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 50 },
+                children: [
+                  new TextRun({
+                    text: `Checked At: ${String(verification.checked_at).replace('T', ' ').replace('Z', ' UTC')}`,
+                    size: 17,
+                    color: '4B5563',
+                  }),
+                ],
+              }),
+              new Paragraph({
+                spacing: { after: 40 },
+                children: [new TextRun({ text: verification.statement, italics: true, size: 16, color: '4B5563' })],
+              }),
+              new Paragraph({
+                children: [new TextRun({ text: `Verifikasi: ${verification.verification_url}`, size: 15, color: '1D4ED8' })],
+              }),
+            ],
+          }),
+          new TableCell({
+            width: { size: 26, type: WidthType.PERCENTAGE },
+            verticalAlign: VerticalAlign.CENTER,
+            shading: { type: ShadingType.CLEAR, fill: 'FFFFFF' },
+            margins: { top: 120, bottom: 120, left: 100, right: 100 },
+            children: [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { after: 40 },
+                children: [
+                  new ImageRun({
+                    data: qrPng,
+                    transformation: { width: 106, height: 106 },
+                    type: 'png',
+                  }),
+                ],
+              }),
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                children: [new TextRun({ text: 'PINDAI VERIFIKASI', bold: true, size: 15, color: '111111' })],
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+  }));
 
   // 2. Color Legend
   children.push(h2('Highlight Color Legend'));
@@ -60,6 +266,12 @@ export async function generateAnalysisReportDocx(report) {
 
   children.push(h2('Similarity Summary'));
   children.push(kv('Textual Similarity', report.similarity_overview.measurable ? `${report.similarity_overview.overall_similarity_percent}%` : 'Not calculated (no external corpus)'));
+  if (report.similarity_overview.similarity_reduction_percent > 0) {
+    children.push(kv(
+      'Post-Revision Similarity',
+      `${report.similarity_overview.after_revision_similarity_percent}% (reduced by ${report.similarity_overview.similarity_reduction_percent}% from ${report.similarity_overview.before_revision_similarity_percent}%)`,
+    ));
+  }
   children.push(kv('Matching Passages', report.similarity_overview.matching_passages));
   children.push(kv('Sources Compared', report.similarity_overview.sources_compared));
   children.push(kv('Method', report.similarity_overview.calculation_method));
@@ -119,7 +331,8 @@ export async function generateAnalysisReportDocx(report) {
   }
 
   const doc = new Document({
-    title: `Document Analysis Report - ${report.document_info.title}`,
+    title: `RUNUT Document Analysis Report - ${report.document_info.title}`,
+    creator: 'RUNUT Verification Certificate Engine',
     sections: [{ children }],
   });
 

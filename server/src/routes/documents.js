@@ -13,6 +13,8 @@ import { buildAnalysisReport } from '../services/reports/analysisReportService.j
 import { generateAnalysisReportPdf } from '../services/reports/reportPdfService.js';
 import { generateAnalysisReportDocx } from '../services/reports/reportDocxService.js';
 import { annotateOriginalDocx, annotateOriginalPdf } from '../services/reports/annotatedDocumentService.js';
+import { resolvePublicBaseUrl, verifyCertificateToken } from '../services/reports/certificateService.js';
+import { computeBackendPostRevision } from '../services/postRevision.js';
 
 const DECISIONS = new Set(['active', 'applied', 'rejected']);
 
@@ -144,7 +146,19 @@ export const decideIssues = asyncHandler(async (req, res) => {
   const fresh = await issuesRepo.listByAnalysis(analysis.id);
   const revised = buildRevised(doc.original_text, fresh);
   await documents.update(doc.id, { revised_text: revised, status: 'revising' });
-  res.json({ ok: true, issues: fresh, revised_text: revised, document: { id: doc.id, status: 'revising' } });
+  const postRevision = computeBackendPostRevision({
+    originalText: doc.original_text,
+    revisedText: revised,
+    originalStats: analysis.stats || {},
+    issues: fresh,
+  });
+  res.json({
+    ok: true,
+    issues: fresh,
+    revised_text: revised,
+    post_revision: postRevision,
+    document: { id: doc.id, status: 'revising' },
+  });
 });
 
 // POST /api/documents/:id/restore - kembali ke teks asli.
@@ -174,6 +188,59 @@ export const deleteDocuments = asyncHandler(async (req, res) => {
   if (deleted.length === 0) throw new HttpError(404, 'Tidak ada dokumen milik Anda pada daftar itu.');
   for (const id of deleted) await deleteOriginalUploadPersistent(id);
   res.json({ ok: true, deleted });
+});
+
+// GET /api/documents/:id/preview?variant=original|revised
+// Mengembalikan berkas PDF/DOCX asli (atau hasil suntingan in-place pada template) untuk pratinjau visual gratis di browser.
+export const previewDocument = asyncHandler(async (req, res) => {
+  const doc = await ownDocument(req.user.id, req.params.id);
+  const variant = String(req.query.variant || 'original').toLowerCase() === 'revised' ? 'revised' : 'original';
+  const orig = await getOriginalUploadPersistent(doc.id, { userId: doc.user_id });
+
+  if (!orig || (orig.ext !== 'docx' && orig.ext !== 'pdf')) {
+    throw new HttpError(404, 'Pratinjau berkas asli hanya tersedia untuk dokumen unggahan .DOCX atau .PDF.', {
+      code: 'ORIGINAL_FILE_NOT_FOUND',
+    });
+  }
+
+  let outputBuffer = orig.buffer;
+  let appliedCount = 0;
+
+  if (variant === 'revised') {
+    const analysis = await latestAnalysis(doc.id);
+    const issues = analysis ? await issuesRepo.listByAnalysis(analysis.id) : [];
+    const appliedIssues = issues.filter((i) => i.decision === 'applied');
+    if (appliedIssues.length > 0) {
+      try {
+        if (orig.ext === 'docx') {
+          const edited = await applyDocxEdits(orig.buffer, { issueEdits: appliedIssues });
+          if (Buffer.isBuffer(edited?.buffer) && edited.buffer.length > 0) {
+            outputBuffer = edited.buffer;
+            appliedCount = edited.applied_count || 0;
+          }
+        } else if (orig.ext === 'pdf') {
+          const edited = await applyPdfEdits(orig.buffer, appliedIssues);
+          if (edited?.modified && Buffer.isBuffer(edited.buffer) && edited.buffer.length > 0) {
+            outputBuffer = edited.buffer;
+            appliedCount = edited.applied_count || 0;
+          }
+        }
+      } catch {
+        outputBuffer = orig.buffer;
+      }
+    }
+  }
+
+  const contentType = orig.ext === 'pdf'
+    ? 'application/pdf'
+    : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Content-Disposition', 'inline');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Document-Format', orig.ext);
+  res.setHeader('X-Preview-Variant', variant);
+  res.setHeader('X-Preview-Applied-Count', String(appliedCount));
+  return res.send(outputBuffer);
 });
 
 // GET /api/documents/:id/preservation - verifikasi status preservasi dokumen asli secara nyata.
@@ -702,8 +769,33 @@ export const downloadDocument = asyncHandler(async (req, res) => {
   }
 });
 
+// GET /api/verify?c=<signedToken>
+// Verifikasi publik sertifikat laporan analisis RUNUT dari pemindaian QR code (tanpa login).
+export const verifyReportCertificate = asyncHandler(async (req, res) => {
+  const token = String(req.query.c || req.query.code || '').trim();
+  if (!token) {
+    return res.status(400).json({
+      valid: false,
+      error: 'Kode verifikasi sertifikat tidak ditemukan.',
+      code: 'MISSING_CERTIFICATE_TOKEN',
+    });
+  }
+  const result = verifyCertificateToken(token);
+  if (!result.valid) {
+    return res.status(400).json({
+      valid: false,
+      error: result.error || 'Sertifikat tidak valid atau telah dimodifikasi.',
+      code: 'INVALID_CERTIFICATE',
+    });
+  }
+  return res.json({
+    valid: true,
+    certificate: result.certificate,
+  });
+});
+
 // GET /api/documents/:id/analysis-report?format=json|pdf|docx|annotated
-// Ekspor laporan analisis terpisah dari dokumen asli pengguna (tanpa watermark RUNUT).
+// Ekspor laporan analisis & sertifikat verifikasi RUNUT (Logo RUNUT + QR Code) terpisah dari dokumen revisi pengguna.
 // Unduhan berkas (pdf, docx, annotated) dikenakan 1 token setelah berkas berhasil dibuat.
 export const downloadAnalysisReport = asyncHandler(async (req, res) => {
   const doc = await ownDocument(req.user.id, req.params.id);
@@ -711,8 +803,9 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
   const issues = analysis ? await issuesRepo.listByAnalysis(analysis.id) : [];
   const format = String(req.query.format || 'json').toLowerCase();
   const safe = (doc.title || 'dokumen').replace(/[^\p{L}\p{N}\- ]+/gu, '').trim().slice(0, 80) || 'dokumen';
+  const publicBaseUrl = resolvePublicBaseUrl(req);
 
-  const report = buildAnalysisReport({ document: doc, analysis, issues });
+  const report = buildAnalysisReport({ document: doc, analysis, issues, publicBaseUrl });
 
   const chargeReportDownload = async (label) => {
     const deduction = await tokenTransactions.deduct({
@@ -761,6 +854,9 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="${safe}-analysis-report.pdf"`);
     res.setHeader('X-Report-Artifact', 'analysis-report-pdf');
+    if (report.verification?.certificate_id) {
+      res.setHeader('X-Certificate-Id', report.verification.certificate_id);
+    }
     if (annotatedOriginalPdfBuffer) {
       res.setHeader('X-Report-Includes-Original-Template', 'true');
     }
@@ -773,6 +869,9 @@ export const downloadAnalysisReport = asyncHandler(async (req, res) => {
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     res.setHeader('Content-Disposition', `attachment; filename="${safe}-analysis-report.docx"`);
     res.setHeader('X-Report-Artifact', 'analysis-report-docx');
+    if (report.verification?.certificate_id) {
+      res.setHeader('X-Certificate-Id', report.verification.certificate_id);
+    }
     return res.send(docxBuf);
   }
 

@@ -171,19 +171,50 @@ function splitParagraphsWithOffsets(text) {
   return out;
 }
 
-function buildParagraphQueries(text, maxQueries = 4) {
+const QUERY_STOPWORDS = new Set([
+  'yang', 'dengan', 'untuk', 'dalam', 'adalah', 'tidak', 'karena', 'bahwa', 'sebagai',
+  'dapat', 'melalui', 'terhadap', 'berdasarkan', 'menjadi', 'sangat', 'tersebut', 'secara',
+  'antara', 'namun', 'tetapi', 'sehingga', 'merupakan', 'memiliki', 'menggunakan', 'dilakukan',
+  'digunakan', 'menunjukkan', 'penelitian', 'hasil', 'metode', 'sudah', 'lebih', 'hanya',
+  'setiap', 'beberapa', 'yaitu', 'yakni', 'maupun', 'serta', 'belum', 'sendiri', 'seluruh',
+  'semua', 'seperti', 'ketika', 'kembali', 'lainnya', 'sebuah', 'banyak', 'masih', 'dapat',
+  'about', 'above', 'after', 'again', 'against', 'their', 'there', 'where', 'which', 'while',
+  'these', 'those', 'using', 'between', 'through', 'during', 'before', 'because', 'however',
+  'therefore', 'study', 'research', 'results', 'method', 'methods', 'paper', 'analysis',
+  'based', 'could', 'would', 'should', 'other', 'under', 'within', 'without', 'among',
+]);
+
+function buildParagraphQueries(text, maxQueries = 5) {
   const paras = splitParagraphsWithOffsets(text);
   const candidates = [];
+  const pickDistinctive = (wordList) => {
+    const seen = new Set();
+    const out = [];
+    for (const w of wordList) {
+      if (w.length <= 4 || /^\d+$/.test(w) || QUERY_STOPWORDS.has(w) || seen.has(w)) continue;
+      seen.add(w);
+      out.push(w);
+      if (out.length >= 8) break;
+    }
+    return out;
+  };
+
   if (paras.length > 0) {
     // Sample evenly across the document so beginning, middle, and ending paragraphs are all checked
     const step = paras.length <= maxQueries ? 1 : Math.max(1, Math.floor(paras.length / maxQueries));
     for (let i = 0; i < paras.length && candidates.length < maxQueries; i += step) {
-      const words = paras[i].words.filter((w) => w.length > 4).slice(0, 8);
+      let words = pickDistinctive(paras[i].words);
+      if (words.length < 3) {
+        words = paras[i].words.filter((w) => w.length > 4 && !/^\d+$/.test(w)).slice(0, 8);
+      }
       if (words.length >= 3) candidates.push(words.join(' '));
     }
   }
   if (candidates.length === 0) {
-    const words = tokenize(text).filter((w) => w.length > 4).slice(0, 8);
+    let words = pickDistinctive(tokenize(text));
+    if (words.length < 3) {
+      words = tokenize(text).filter((w) => w.length > 4 && !/^\d+$/.test(w)).slice(0, 8);
+    }
     if (words.length >= 3) candidates.push(words.join(' '));
   }
   return Array.from(new Set(candidates)).slice(0, maxQueries);
@@ -230,14 +261,16 @@ function classifyFindingLabel({ category, similarityMethod, score, quoted }) {
   return 'Semantic Similarity';
 }
 
-// Discover and fetch multi-source comparison corpus:
+// Discover and fetch multi-source comparison corpus in parallel with a hard time budget
+// (never discards already-fetched sources when one slow external API times out):
 // 1. All accessible URLs present anywhere in the document (SSRF-protected)
 // 2. Cited academic abstracts from citation verification
-// 3. Independently discovered public academic sources (OpenAlex + Semantic Scholar) using distinctive body phrases
+// 3. Independently discovered public academic sources (OpenAlex + Semantic Scholar + Crossref) using distinctive body phrases
 export async function discoverMultiSources(text, {
   citationSources = [],
   fetchImpl = fetch,
-  timeoutMs = 5000,
+  timeoutMs = 3500,
+  maxBudgetMs = 6000,
   maxDocumentUrls = 5,
   maxOpenAlexWorks = 3,
 } = {}) {
@@ -247,6 +280,9 @@ export async function discoverMultiSources(text, {
   let documentUrlCount = 0;
   let independentCount = 0;
   let paywalledCount = 0;
+  const deadline = Date.now() + Math.max(1000, Number(maxBudgetMs) || 6000);
+
+  const remainingMs = () => Math.max(200, Math.min(timeoutMs, deadline - Date.now()));
 
   const addSource = (item) => {
     const key = item.doi || item.url || item.title;
@@ -272,118 +308,185 @@ export async function discoverMultiSources(text, {
     }
   }
 
-  // 2. Extract and safely fetch all URLs present anywhere in the document (in-text, footnotes, tables, bibliography)
+  const tasks = [];
+
+  // 2. Extract and safely fetch all URLs present anywhere in the document (parallel)
   const docUrls = extractDocumentUrls(text).slice(0, maxDocumentUrls);
   for (const entry of docUrls) {
     if (entry.doi && seenKeys.has(entry.doi)) continue;
-    const fetched = await fetchAndExtractSource(entry.url, { fetchImpl, timeoutMs });
-    urlLog.push({
-      url: entry.url,
-      ok: fetched.ok,
-      accessibility_status: fetched.accessibility_status,
-      code: fetched.code || null,
-    });
-    if (fetched.accessibility_status === 'Paywalled') {
-      paywalledCount += 1;
-      continue;
-    }
-    if (fetched.ok && fetched.text && fetched.text.length >= 40) {
-      if (addSource({
-        title: fetched.title || entry.url,
-        author: fetched.author || null,
-        year: fetched.year || null,
-        url: fetched.url || entry.url,
-        doi: entry.doi || null,
-        source_type: 'document_url',
+    tasks.push((async () => {
+      const fetched = await fetchAndExtractSource(entry.url, { fetchImpl, timeoutMs: remainingMs() });
+      urlLog.push({
+        url: entry.url,
+        ok: fetched.ok,
         accessibility_status: fetched.accessibility_status,
-        text: fetched.text,
-      })) {
-        documentUrlCount += 1;
+        code: fetched.code || null,
+      });
+      if (fetched.accessibility_status === 'Paywalled') {
+        paywalledCount += 1;
+        return;
       }
-    }
+      if (fetched.ok && fetched.text && fetched.text.length >= 40) {
+        if (addSource({
+          title: fetched.title || entry.url,
+          author: fetched.author || null,
+          year: fetched.year || null,
+          url: fetched.url || entry.url,
+          doi: entry.doi || null,
+          source_type: 'document_url',
+          accessibility_status: fetched.accessibility_status,
+          text: fetched.text,
+        })) {
+          documentUrlCount += 1;
+        }
+      }
+    })());
   }
 
-  // 3. Independent public source discovery via OpenAlex & Semantic Scholar across multiple paragraphs (NOT restricted to user bibliography)
-  const queries = buildParagraphQueries(text, 4);
+  // 3. Independent public source discovery via OpenAlex, Semantic Scholar, & Crossref in parallel
+  const queries = buildParagraphQueries(text, 5);
   for (const query of queries) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetchImpl(
-        `https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=${maxOpenAlexWorks}&filter=has_abstract:true`,
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
-          signal: ctrl.signal,
-        },
-      );
-      if (res.ok) {
-        const data = await res.json().catch(() => null);
-        for (const work of (data?.results || [])) {
-          const abstract = reconstructInvertedAbstract(work.abstract_inverted_index);
-          if (!abstract || abstract.length < 40) continue;
-          const doi = work.doi ? String(work.doi).replace(/^https?:\/\/doi\.org\//i, '') : null;
-          const url = work?.open_access?.oa_url || work?.primary_location?.landing_page_url || work.doi || null;
-          const authors = (work.authorships || []).map((a) => a?.author?.display_name).filter(Boolean).join(', ') || null;
-          if (addSource({
-            title: work.title || 'OpenAlex Open-Access Publication',
-            author: authors,
-            year: work.publication_year || null,
-            url,
-            doi,
-            source_type: 'independently_discovered',
-            accessibility_status: work?.open_access?.is_oa ? 'Open Access' : 'Metadata Only',
-            text: abstract,
-          })) {
-            independentCount += 1;
+    // OpenAlex (huge free open-access corpus including Indonesian SINTA/Garuda journals)
+    tasks.push((async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), remainingMs());
+      try {
+        const res = await fetchImpl(
+          `https://api.openalex.org/works?search=${encodeURIComponent(query)}&per-page=${maxOpenAlexWorks}&filter=has_abstract:true`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
+            signal: ctrl.signal,
+          },
+        );
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          for (const work of (data?.results || [])) {
+            const abstract = reconstructInvertedAbstract(work.abstract_inverted_index);
+            if (!abstract || abstract.length < 40) continue;
+            const doi = work.doi ? String(work.doi).replace(/^https?:\/\/doi\.org\//i, '') : null;
+            const url = work?.open_access?.oa_url || work?.primary_location?.landing_page_url || work.doi || null;
+            const authors = (work.authorships || []).map((a) => a?.author?.display_name).filter(Boolean).join(', ') || null;
+            if (addSource({
+              title: work.title || 'OpenAlex Open-Access Publication',
+              author: authors,
+              year: work.publication_year || null,
+              url,
+              doi,
+              source_type: 'independently_discovered',
+              accessibility_status: work?.open_access?.is_oa ? 'Open Access' : 'Metadata Only',
+              text: abstract,
+            })) {
+              independentCount += 1;
+            }
           }
         }
+      } catch {
+        // Network unavailable — gracefully continue
+      } finally {
+        clearTimeout(timer);
       }
-    } catch {
-      // Network unavailable — gracefully continue
-    } finally {
-      clearTimeout(timer);
-    }
+    })());
 
-    // Also query Semantic Scholar public paper search independently
-    const s2Ctrl = new AbortController();
-    const s2Timer = setTimeout(() => s2Ctrl.abort(), timeoutMs);
-    try {
-      const s2Res = await fetchImpl(
-        `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}&limit=2&fields=title,authors,year,abstract,url,externalIds,isOpenAccess,openAccessPdf`,
-        {
-          method: 'GET',
-          headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
-          signal: s2Ctrl.signal,
-        },
-      );
-      if (s2Res.ok) {
-        const s2Data = await s2Res.json().catch(() => null);
-        for (const p of (s2Data?.data || [])) {
-          if (!p?.abstract || p.abstract.length < 40) continue;
-          const doi = p.externalIds?.DOI || null;
-          const url = p.openAccessPdf?.url || p.url || (doi ? `https://doi.org/${doi}` : null);
-          const authors = (p.authors || []).map((a) => a.name).filter(Boolean).join(', ') || null;
-          if (addSource({
-            title: p.title || 'Semantic Scholar Paper',
-            author: authors,
-            year: p.year || null,
-            url,
-            doi,
-            source_type: 'independently_discovered',
-            accessibility_status: p.isOpenAccess ? 'Open Access' : 'Metadata Only',
-            text: p.abstract,
-          })) {
-            independentCount += 1;
+    // Semantic Scholar
+    tasks.push((async () => {
+      const s2Ctrl = new AbortController();
+      const s2Timer = setTimeout(() => s2Ctrl.abort(), remainingMs());
+      try {
+        const s2Res = await fetchImpl(
+          `https://api.semanticscholar.org/graph/v1/paper/search?query=${encodeURIComponent(query)}&limit=2&fields=title,authors,year,abstract,url,externalIds,isOpenAccess,openAccessPdf`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
+            signal: s2Ctrl.signal,
+          },
+        );
+        if (s2Res.ok) {
+          const s2Data = await s2Res.json().catch(() => null);
+          for (const p of (s2Data?.data || [])) {
+            if (!p?.abstract || p.abstract.length < 40) continue;
+            const doi = p.externalIds?.DOI || null;
+            const url = p.openAccessPdf?.url || p.url || (doi ? `https://doi.org/${doi}` : null);
+            const authors = (p.authors || []).map((a) => a.name).filter(Boolean).join(', ') || null;
+            if (addSource({
+              title: p.title || 'Semantic Scholar Paper',
+              author: authors,
+              year: p.year || null,
+              url,
+              doi,
+              source_type: 'independently_discovered',
+              accessibility_status: p.isOpenAccess ? 'Open Access' : 'Metadata Only',
+              text: p.abstract,
+            })) {
+              independentCount += 1;
+            }
           }
         }
+      } catch {
+        // Graceful fallback
+      } finally {
+        clearTimeout(s2Timer);
       }
-    } catch {
-      // Graceful fallback
-    } finally {
-      clearTimeout(s2Timer);
-    }
+    })());
   }
+
+  // Crossref public works search for top 2 distinctive queries (covers Indonesian & international DOI abstracts)
+  for (const query of queries.slice(0, 2)) {
+    tasks.push((async () => {
+      const crCtrl = new AbortController();
+      const crTimer = setTimeout(() => crCtrl.abort(), remainingMs());
+      try {
+        const crRes = await fetchImpl(
+          `https://api.crossref.org/works?query.bibliographic=${encodeURIComponent(query)}&rows=3&filter=has-abstract:true`,
+          {
+            method: 'GET',
+            headers: { Accept: 'application/json', 'User-Agent': 'Runut/1.0 (mailto:support@runut.local)' },
+            signal: crCtrl.signal,
+          },
+        );
+        if (crRes.ok) {
+          const crData = await crRes.json().catch(() => null);
+          for (const item of (crData?.message?.items || [])) {
+            const rawAbstract = String(item?.abstract || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+            if (rawAbstract.length < 40) continue;
+            const doi = item.DOI || null;
+            const title = Array.isArray(item.title) ? item.title[0] : (item.title || 'Crossref Publication');
+            const authors = (item.author || [])
+              .map((a) => [a.given, a.family].filter(Boolean).join(' ').trim())
+              .filter(Boolean)
+              .slice(0, 5)
+              .join(', ') || null;
+            const year = item.issued?.['date-parts']?.[0]?.[0] || item.created?.['date-parts']?.[0]?.[0] || null;
+            const url = item.URL || (doi ? `https://doi.org/${doi}` : null);
+            if (addSource({
+              title,
+              author: authors,
+              year,
+              url,
+              doi,
+              source_type: 'independently_discovered',
+              accessibility_status: 'Open Access',
+              text: rawAbstract,
+            })) {
+              independentCount += 1;
+            }
+          }
+        }
+      } catch {
+        // Graceful fallback
+      } finally {
+        clearTimeout(crTimer);
+      }
+    })());
+  }
+
+  await Promise.race([
+    Promise.allSettled(tasks),
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, Math.max(1000, Number(maxBudgetMs) || 6000));
+      t.unref?.();
+    }),
+  ]);
 
   return {
     sources,

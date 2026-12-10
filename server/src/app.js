@@ -20,9 +20,9 @@ import {
   getTokenBalance, listTokenTransactions, listDownloadTransactions, listTokenPackages,
 } from './routes/tokens.js';
 import {
-  listDocuments, getDocument, getDocumentPreservation, decideIssues, restoreOriginal, renameDocument,
+  listDocuments, getDocument, previewDocument, getDocumentPreservation, decideIssues, restoreOriginal, renameDocument,
   deleteDocuments, downloadDocument, reserveDocumentDownload, fetchPreparedDownload,
-  commitDocumentDownload, cancelDocumentDownload, downloadAnalysisReport,
+  commitDocumentDownload, cancelDocumentDownload, downloadAnalysisReport, verifyReportCertificate,
 } from './routes/documents.js';
 import {
   listPayments, createPaymentHandler, getPayment, renewPayment, cancelPayment, deletePayment, paymentQr,
@@ -55,6 +55,7 @@ export function createApp() {
         styleSrc: ["'self'", "'unsafe-inline'", 'https://accounts.google.com/gsi/style', 'https://fonts.googleapis.com', 'https://cdnjs.cloudflare.com'],
         fontSrc: ["'self'", 'https://fonts.gstatic.com', 'https://cdnjs.cloudflare.com', 'data:'],
         imgSrc: ["'self'", 'data:', 'blob:', 'https://*.googleusercontent.com'],
+        workerSrc: ["'self'", 'blob:'],
         connectSrc: ["'self'", 'https://accounts.google.com/gsi/'],
         frameSrc: ["'self'", 'https://accounts.google.com/gsi/'],
       },
@@ -184,6 +185,9 @@ export function createApp() {
   app.post('/api/analysis/estimate', requireAuth, upload.single('file'), estimateAnalysis);
   app.post('/api/analysis', requireAuth, analysisLimiter, uploadAnalysisFiles, createAnalysis);
 
+  // ---- Verifikasi Publik Sertifikat QR Laporan Analisis ----
+  app.get('/api/verify', exportLimiter, verifyReportCertificate);
+
   // ---- Dokumen, saran, unduhan (FR-08..FR-11) ----
   app.get('/api/documents', requireAuth, listDocuments);
   app.delete('/api/documents', requireAuth, deleteDocuments);
@@ -193,6 +197,7 @@ export function createApp() {
   app.post('/api/documents/:id/download/:txId/cancel', requireAuth, exportLimiter, cancelDocumentDownload);
   app.get('/api/documents/:id/download', requireAuth, exportLimiter, downloadDocument);
   app.get('/api/documents/:id/analysis-report', requireAuth, exportLimiter, downloadAnalysisReport);
+  app.get('/api/documents/:id/preview', requireAuth, previewDocument);
   app.get('/api/documents/:id/preservation', requireAuth, getDocumentPreservation);
   app.get('/api/documents/:id', requireAuth, getDocument);
   app.patch('/api/documents/:id/issues', requireAuth, decideIssues);

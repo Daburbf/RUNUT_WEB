@@ -5,6 +5,7 @@ import { session } from '../utils/api'
 const routes = [
   { path: '/', name: 'landing', component: () => import('../views/LandingView.vue') },
   { path: '/tentang', name: 'about', component: () => import('../views/AboutView.vue') },
+  { path: '/verifikasi', name: 'verify-certificate', component: () => import('../views/VerifyCertificateView.vue') },
   { path: '/masuk', name: 'login', component: () => import('../views/LoginView.vue'), meta: { guest: true } },
   { path: '/daftar', name: 'register', component: () => import('../views/RegisterView.vue'), meta: { guest: true } },
   { path: '/lupa-sandi', name: 'forgot', component: () => import('../views/ForgotPasswordView.vue'), meta: { guest: true } },

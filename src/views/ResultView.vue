@@ -2,11 +2,12 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BaseButton from '../components/BaseButton.vue'
+import DocumentPreview from '../components/DocumentPreview.vue'
 import HighlightedText from '../components/HighlightedText.vue'
 import SuggestionCard from '../components/SuggestionCard.vue'
 import { documents } from '../store/documents'
 import { auth } from '../store/auth'
-import { api, downloadFile } from '../utils/api'
+import { api, downloadFile, fetchBlob } from '../utils/api'
 import { canon, CATEGORIES } from '../utils/categories'
 import {
   projectIssuesToRevised,
@@ -37,6 +38,10 @@ const dlEl = ref(null)
 const reportEl = ref(null)
 const moreEl = ref(null)
 const preservation = ref(null)
+const docRenderMode = ref('highlight') // 'highlight' | 'template'
+const previewBlob = ref(null)
+const previewLoading = ref(false)
+const previewCacheKey = ref('')
 const activeColorGroup = ref('')
 const colorCursor = ref({ group: '', index: -1 })
 
@@ -153,6 +158,36 @@ async function loadPreservation(id = doc.value?.id) {
   }
 }
 
+const canPreviewTemplate = computed(() => Boolean(
+  preservation.value?.has_original_file
+  && (preservation.value?.format === 'pdf' || preservation.value?.format === 'docx'),
+))
+
+async function loadTemplatePreview(force = false) {
+  if (!doc.value?.id || !canPreviewTemplate.value) return
+  const variant = tab.value === 'perbaikan' && appliedIssues.value.length > 0 ? 'revised' : 'original'
+  const key = `${doc.value.id}:${variant}:${appliedIssues.value.length}`
+  if (!force && previewCacheKey.value === key && previewBlob.value) return
+  previewLoading.value = true
+  try {
+    const blob = await fetchBlob(`/api/documents/${doc.value.id}/preview?variant=${variant}`)
+    previewBlob.value = blob
+    previewCacheKey.value = key
+  } catch (e) {
+    fail(e.message || 'Gagal memuat pratinjau template dokumen.')
+    docRenderMode.value = 'highlight'
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+function setDocRenderMode(mode) {
+  docRenderMode.value = mode
+  if (mode === 'template') {
+    loadTemplatePreview()
+  }
+}
+
 // Refs untuk animasi sliding pill pada sub-navbar
 const navContainerRef = ref(null)
 const navBtnMap = new Map()
@@ -211,7 +246,16 @@ watch(() => route.params.id, (id) => {
   if (id && id !== draft.value?.document?.id) {
     selected.value = null
     filter.value = null
-    hydrate(id)
+    docRenderMode.value = 'highlight'
+    previewBlob.value = null
+    previewCacheKey.value = ''
+    hydrate(id).then(() => loadPreservation(id))
+  }
+})
+
+watch([() => tab.value, () => appliedIssues.value.length], () => {
+  if (docRenderMode.value === 'template' && canPreviewTemplate.value) {
+    loadTemplatePreview(true)
   }
 })
 
@@ -285,7 +329,12 @@ const activeScores = computed(() => {
 const scoresList = computed(() => ['similarity', 'ai_usage']
   .map((key) => ({ key, ...(activeScores.value[key] || {}) }))
   .filter((m) => Number.isFinite(m.percent)))
-const similarityReport = computed(() => stats.value.similarity_report || null)
+const similarityReport = computed(() => {
+  if (summaryMode.value === 'after' && appliedIssues.value.length > 0 && revisedStats.value?.similarity_report) {
+    return revisedStats.value.similarity_report
+  }
+  return stats.value.similarity_report || null
+})
 const citationReport = computed(() => stats.value.citation_report || null)
 const ocrReport = computed(() => stats.value.ocr_report || null)
 const languagePolicy = computed(() => stats.value.language_policy || null)
@@ -520,6 +569,17 @@ function acceptAll() {
   sendDecision({ accept_all: true }, `${activeSafeIssues.value.length} saran aman diterapkan sekaligus.`)
 }
 
+function acceptAllManual() {
+  moreEl.value?.removeAttribute('open')
+  const manualTargets = issues.value.filter((i) => statusOf(i) === 'active' && i.needs_manual_review)
+  if (!manualTargets.length) return
+  if (!confirm(`Terapkan ${manualTargets.length} saran berstatus PERLU CEK MANUAL? Pastikan angka, nama, dan sitasi tetap sesuai.`)) return
+  sendDecision(
+    { decisions: manualTargets.map((i) => ({ id: i.id, decision: 'applied', confirm_manual: true })) },
+    `${manualTargets.length} saran cek manual berhasil diterapkan.`,
+  )
+}
+
 async function restore() {
   moreEl.value?.removeAttribute('open')
   if (!decided.value.length) return
@@ -752,6 +812,15 @@ async function copyRevised() {
           >
             <i class="fa-solid fa-check-double mr-1"></i>Terapkan Semua
           </button>
+          <button
+            v-else-if="manualReviewCount && activeSection === 'perbaikan'"
+            type="button"
+            :disabled="busy"
+            class="swiss-snap min-h-[36px] whitespace-nowrap border-2 border-black bg-white px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-black hover:border-[#FF3000] hover:bg-[#FF3000] hover:text-white disabled:opacity-40"
+            @click="acceptAllManual"
+          >
+            <i class="fa-solid fa-shield-check mr-1"></i>Terapkan Cek Manual ({{ manualReviewCount }})
+          </button>
 
           <details
             ref="dlEl"
@@ -784,7 +853,7 @@ async function copyRevised() {
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('pdf'); dlEl && (dlEl.open = false)"
               >
-                <span><i class="fa-regular fa-file-pdf mr-1.5 text-[#FF3000]"></i>Laporan PDF + Sorotan</span>
+                <span><i class="fa-regular fa-file-pdf mr-1.5 text-[#FF3000]"></i>Laporan PDF + Logo &amp; QR</span>
                 <span class="text-[#FF3000]">1 Token</span>
               </button>
               <button
@@ -792,7 +861,7 @@ async function copyRevised() {
                 class="flex w-full items-center justify-between gap-2 border-b border-black/10 px-3 py-2 text-left font-mono text-[11px] font-bold uppercase tracking-wider last:border-b-0 hover:bg-black hover:text-white"
                 @click="downloadAnalysisReport('docx'); dlEl && (dlEl.open = false)"
               >
-                <span><i class="fa-regular fa-file-word mr-1.5 text-blue-700"></i>Laporan DOCX</span>
+                <span><i class="fa-regular fa-file-word mr-1.5 text-blue-700"></i>Laporan DOCX + Logo &amp; QR</span>
                 <span class="text-[#FF3000]">1 Token</span>
               </button>
               <button
@@ -1321,25 +1390,62 @@ async function copyRevised() {
             tab === 'perbaikan' && pane === 'temuan' ? 'hidden lg:flex' : 'flex',
           ]"
         >
-          <div v-if="tab === 'perbaikan'" id="perbaikan" class="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 bg-[#F8F8F8] px-4 py-2.5">
+          <div
+            v-if="tab === 'perbaikan' || canPreviewTemplate"
+            id="perbaikan"
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 bg-[#F8F8F8] px-4 py-2.5"
+          >
             <div class="flex items-center gap-2">
               <span class="h-2 w-2 bg-[#FF3000]"></span>
               <span class="font-mono text-xs font-black uppercase tracking-wider">
-                Hasil Perbaikan ({{ appliedIssues.length }} Diterapkan)
+                {{ tab === 'perbaikan' ? `Hasil Perbaikan (${appliedIssues.length} Diterapkan)` : 'Teks & Template Dokumen' }}
               </span>
             </div>
 
-            <button
-              type="button"
-              class="swiss-snap border border-black bg-white px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-widest hover:bg-black hover:text-white"
-              @click="copyRevised"
-            >
-              <i class="fa-regular fa-copy mr-1"></i>Salin
-            </button>
+            <div class="flex flex-wrap items-center gap-2">
+              <div
+                v-if="canPreviewTemplate"
+                class="inline-flex border border-black/25 bg-white p-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+              >
+                <button
+                  type="button"
+                  :class="['px-2 py-1 transition-colors', docRenderMode === 'highlight' ? 'bg-black text-white' : 'text-black/65 hover:text-black']"
+                  @click="setDocRenderMode('highlight')"
+                >
+                  <i class="fa-solid fa-highlighter mr-1"></i>Sorotan Teks
+                </button>
+                <button
+                  type="button"
+                  :class="['px-2 py-1 transition-colors', docRenderMode === 'template' ? 'bg-[#FF3000] text-white' : 'text-black/65 hover:text-black']"
+                  @click="setDocRenderMode('template')"
+                >
+                  <i class="fa-regular fa-eye mr-1"></i>Template {{ (preservation?.format || '').toUpperCase() }}
+                </button>
+              </div>
+
+              <button
+                v-if="tab === 'perbaikan'"
+                type="button"
+                class="swiss-snap border border-black bg-white px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-widest hover:bg-black hover:text-white"
+                @click="copyRevised"
+              >
+                <i class="fa-regular fa-copy mr-1"></i>Salin
+              </button>
+            </div>
           </div>
 
           <div data-scroll class="min-h-0 flex-1 overflow-y-auto">
-            <div class="px-6 py-8 sm:px-12 sm:py-10">
+            <DocumentPreview
+              v-if="docRenderMode === 'template' && canPreviewTemplate"
+              :file="previewBlob"
+              :file-name="doc.file_name || doc.title || ''"
+              :format="preservation?.format || ''"
+              :loading-external="previewLoading"
+              max-height="none"
+              :label="tab === 'perbaikan' && appliedIssues.length > 0 ? 'Pratinjau Template Hasil Revisi' : 'Pratinjau Template Dokumen Asli'"
+              @switch-text="setDocRenderMode('highlight')"
+            />
+            <div v-else class="px-6 py-8 sm:px-12 sm:py-10">
               <div class="mx-auto max-w-[84ch]">
                 <transition name="view-slide" mode="out-in">
                   <div v-if="tab === 'asli'" key="asli">

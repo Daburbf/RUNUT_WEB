@@ -2,6 +2,8 @@
 // Builds a structured, verifiable Turnitin-style analysis report directly from
 // stored RUNUT analysis results without making additional AI calls or fabricating scores.
 import { detectSlopPatterns } from '../prompts/antiAiSlop.js';
+import { buildReportCertificate } from './certificateService.js';
+import { computeBackendPostRevision } from '../postRevision.js';
 
 export const HIGHLIGHT_LEGEND = [
   {
@@ -95,8 +97,11 @@ function countWords(text) {
   return (String(text || '').match(/[\p{L}\p{N}]+/gu) || []).length;
 }
 
-export function buildAnalysisReport({ document, analysis, issues = [] }) {
+export function buildAnalysisReport({ document, analysis, issues = [], publicBaseUrl } = {}) {
   const originalText = String(document?.original_text || '');
+  const revisedText = String(document?.revised_text || '');
+  const appliedCount = issues.filter((i) => i.decision === 'applied').length;
+  const activeText = appliedCount > 0 && revisedText.trim() ? revisedText : originalText;
   const stats = analysis?.stats || {};
   const docMeta = stats.document_metadata || {};
   const simReport = stats.similarity_report || null;
@@ -320,9 +325,48 @@ export function buildAnalysisReport({ document, analysis, issues = [] }) {
     }
   }
 
+  const postRev = computeBackendPostRevision({
+    originalText,
+    revisedText,
+    originalStats: stats,
+    issues,
+  });
+
+  const simScoreBefore = Number.isFinite(Number(stats.scores?.similarity?.percent))
+    ? Math.round(Number(stats.scores.similarity.percent))
+    : (Number.isFinite(Number(simReport?.corpus_similarity_percent)) ? Math.round(Number(simReport.corpus_similarity_percent)) : 0);
+  const aiScoreBefore = Number.isFinite(Number(stats.scores?.ai_usage?.percent))
+    ? Math.round(Number(stats.scores.ai_usage.percent))
+    : Math.round(flaggedAiPercent);
+
+  const postSimScore = Number.isFinite(Number(postRev.after_scores?.similarity?.percent))
+    ? Math.round(Number(postRev.after_scores.similarity.percent))
+    : simScoreBefore;
+  const postAiScore = Number.isFinite(Number(postRev.after_scores?.ai_usage?.percent))
+    ? Math.round(Number(postRev.after_scores.ai_usage.percent))
+    : aiScoreBefore;
+
+  const effectiveSimPercent = appliedCount > 0 ? postSimScore : simScoreBefore;
+  const effectiveAiPercent = appliedCount > 0 ? postAiScore : aiScoreBefore;
+  const analysisDate = analysis?.created_at || document?.updated_at || new Date().toISOString();
+
+  const verification = buildReportCertificate({
+    documentId: document?.id || '',
+    title: document?.title || 'Untitled Document',
+    textForHash: activeText,
+    wordCount: totalWords,
+    similarityPercent: effectiveSimPercent,
+    aiPercent: effectiveAiPercent,
+    appliedCount,
+    totalIssues: issues.length,
+    checkedAt: analysisDate,
+    publicBaseUrl,
+  });
+
   return {
     report_type: 'document_analysis_report',
     generated_at: new Date().toISOString(),
+    verification,
     document_info: {
       document_id: document?.id || null,
       title: document?.title || 'Untitled Document',
@@ -332,7 +376,7 @@ export function buildAnalysisReport({ document, analysis, issues = [] }) {
       page_count: docMeta.page_count || Math.max(1, paragraphs[paragraphs.length - 1]?.page || 1),
       word_count: totalWords,
       paragraph_count: paragraphs.length || stats.paragraph_count || 0,
-      analysis_date: analysis?.created_at || document?.updated_at || new Date().toISOString(),
+      analysis_date: analysisDate,
       analysis_status: analysis?.ai_status || 'ok',
       original_format: docMeta.format || 'text',
     },
@@ -347,7 +391,12 @@ export function buildAnalysisReport({ document, analysis, issues = [] }) {
     },
     similarity_overview: {
       measurable: simReport?.corpus_similarity_percent !== null && simReport?.corpus_similarity_percent !== undefined,
-      overall_similarity_percent: simReport?.corpus_similarity_percent ?? null,
+      overall_similarity_percent: appliedCount > 0 && postRev.remaining_corpus_similarity_percent !== null
+        ? postRev.remaining_corpus_similarity_percent
+        : (simReport?.corpus_similarity_percent ?? null),
+      before_revision_similarity_percent: simScoreBefore,
+      after_revision_similarity_percent: effectiveSimPercent,
+      similarity_reduction_percent: appliedCount > 0 ? Math.max(0, simScoreBefore - effectiveSimPercent) : 0,
       corpus_compared: simReport?.corpus_compared || 'internal_only',
       calculation_method: simReport?.calculation_method || 'No external corpus provided; external similarity percentage not calculated.',
       scope_note: simReport?.scope_note || 'Comparison limited to available sources. Not equivalent to Turnitin or iThenticate.',

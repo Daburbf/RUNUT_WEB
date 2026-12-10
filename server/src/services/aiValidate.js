@@ -13,6 +13,10 @@ const ALLOWED = new Set(['repetition', 'sentence_pattern', 'uniform_structure', 
 const NUMBER_RE = /[\d.,/:%-]+/;
 const PROPER_RE = /^[A-ZÀ-Þ][\p{L}]+/u;
 
+function cleanToken(w) {
+  return String(w || '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
 function riskScore(original, suggestion) {
   let score = 0;
   const reasons = [];
@@ -21,13 +25,29 @@ function riskScore(original, suggestion) {
     score += 2;
     reasons.push('mengubah angka');
   }
-  const origWords = original.split(/\s+/).filter(Boolean);
-  const sugWords = new Set(suggestion.split(/\s+/).filter(Boolean));
-  // Kata pertama kutipan diabaikan karena huruf kapitalnya hanya akibat posisi
-  // awal kalimat, bukan penanda nama. Kata umum juga tidak dihitung sebagai
-  // nama, supaya saran wajar tidak selalu berakhir "perlu cek manual".
-  const droppedProper = origWords.filter((w, i) => i > 0 && PROPER_RE.test(w)
-    && !COMMON_WORDS.has(w.toLowerCase()) && !sugWords.has(w));
+  const origRawWords = original.split(/\s+/).filter(Boolean);
+  const sugWords = new Set(
+    suggestion
+      .split(/\s+/)
+      .map((w) => cleanToken(w))
+      .filter(Boolean),
+  );
+  // Abaikan huruf kapital di awal kalimat pertama maupun awal kalimat berikutnya
+  // (setelah . ! ? : ; atau baris baru) agar parafrase multi-kalimat/paragraf tidak
+  // salah ditandai "menghilangkan nama" dan bisa diterapkan otomatis.
+  const droppedProper = [];
+  for (let i = 0; i < origRawWords.length; i += 1) {
+    const raw = origRawWords[i];
+    const prevRaw = i > 0 ? origRawWords[i - 1] : '';
+    const isSentenceStart = i === 0 || /[.!?:;…]$/.test(prevRaw);
+    if (isSentenceStart) continue;
+    const cleaned = cleanToken(raw);
+    if (!cleaned || !PROPER_RE.test(cleaned)) continue;
+    if (COMMON_WORDS.has(cleaned.toLowerCase())) continue;
+    if (!sugWords.has(cleaned)) {
+      droppedProper.push(cleaned);
+    }
+  }
   if (droppedProper.length) {
     score += 2;
     reasons.push('menghilangkan nama: ' + droppedProper.slice(0, 3).join(', '));

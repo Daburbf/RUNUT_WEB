@@ -450,3 +450,68 @@ html[data-theme="dark"] mark.swiss-mark-active {
 }
 html[data-theme="dark"] ::-webkit-scrollbar-track { background: #141414; }
 html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); }
+
+/* ---- Pratinjau Dokumen Asli (PDF & DOCX) — selalu kertas putih & tinta asli ---- */
+.runut-paper-stage {
+  background: #e5e7eb;
+}
+.runut-paper-sheet {
+  background: #ffffff !important;
+  color: #000000 !important;
+}
+.runut-paper-meta {
+  background: #f8f8f8 !important;
+  color: #4b5563 !important;
+}
+.runut-docx-host .runut-docx-wrapper {
+  background: transparent !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+.runut-docx-host section.runut-docx {
+  background: #ffffff !important;
+  color: #000000 !important;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14) !important;
+  border: 1px solid rgba(0, 0, 0, 0.14);
+  margin: 0 auto !important;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.runut-docx-host section.runut-docx img {
+  max-width: 100%;
+  height: auto;
+}
+.runut-docx-host section.runut-docx table {
+  border-collapse: collapse;
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .runut-paper-stage {
+    background: #1a1a1d !important;
+  }
+  html:not([data-theme="light"]) .runut-paper-sheet,
+  html:not([data-theme="light"]) .runut-docx-host section.runut-docx {
+    background: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55) !important;
+  }
+  html:not([data-theme="light"]) .runut-paper-meta {
+    background: #f3f4f6 !important;
+    color: #374151 !important;
+  }
+}
+html[data-theme="dark"] .runut-paper-stage {
+  background: #1a1a1d !important;
+}
+html[data-theme="dark"] .runut-paper-sheet,
+html[data-theme="dark"] .runut-docx-host section.runut-docx {
+  background: #ffffff !important;
+  color: #000000 !important;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55) !important;
+}
+html[data-theme="dark"] .runut-paper-meta {
+  background: #f3f4f6 !important;
+  color: #374151 !important;
+}

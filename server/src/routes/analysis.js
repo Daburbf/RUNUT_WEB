@@ -227,16 +227,16 @@ function parseReferenceTexts(raw) {
 
 export function buildEvidenceBrief(stats, similarityReport = null) {
   const parts = [];
-  for (const p of (stats.top_phrases || []).slice(0, 8)) parts.push(`frasa "${p.phrase}" muncul ${p.count}x`);
-  for (const o of (stats.repeated_openings || []).slice(0, 5)) parts.push(`pembuka "${o.opening}" muncul ${o.count}x`);
+  for (const p of (stats.top_phrases || []).slice(0, 10)) parts.push(`frasa "${p.phrase}" muncul ${p.count}x`);
+  for (const o of (stats.repeated_openings || []).slice(0, 6)) parts.push(`pembuka "${o.opening}" muncul ${o.count}x`);
   for (const w of (stats.top_words || []).filter((x) => !x.common && x.count > 2).slice(0, 8)) parts.push(`kata "${w.word}" muncul ${w.count}x`);
   const simFindings = (similarityReport?.findings || [])
     .filter((f) => f && f.category !== 'direct_quotation' && f.category !== 'properly_cited')
-    .slice(0, 8);
+    .slice(0, 14);
   for (const f of simFindings) {
-    const sample = String(f.original_passage || f.matching_phrase || '').replace(/\s+/g, ' ').trim().slice(0, 110);
+    const sample = String(f.original_passage || f.matching_phrase || '').replace(/\s+/g, ' ').trim().slice(0, 220);
     if (sample) {
-      parts.push(`kemiripan/pengulangan [${f.similarity_method}] "${sample}" (${f.source_title || 'internal'})`);
+      parts.push(`WAJIB-PARAFRASE-SIMILARITY [${f.similarity_method}] "${sample}" (${f.source_title || 'internal'})`);
     }
   }
   return parts.join('; ');
@@ -461,21 +461,39 @@ export const createAnalysis = asyncHandler(async (req, res) => {
         }
       }
       const externalSources = verifyExternalCitations
-        ? await Promise.race([
-            fetchAccessibleExternalSources(text, {
-              citationSources: citationReport.accessible_sources || [],
-              timeoutMs: 2500,
-              maxDocumentUrls: 3,
-              maxOpenAlexWorks: 2,
-            }),
-            new Promise((resolve) => setTimeout(() => resolve([]), 6000)),
-          ])
+        ? await fetchAccessibleExternalSources(text, {
+            citationSources: citationReport.accessible_sources || [],
+            timeoutMs: 3200,
+            maxBudgetMs: process.env.VERCEL ? 5500 : 7000,
+            maxDocumentUrls: 4,
+            maxOpenAlexWorks: 3,
+          }).catch(() => [])
         : [];
       const similarityReport = analyzeSimilarity(text, {
         referenceTexts,
         externalSources,
         bibliographyStart: citationReport.bibliography_start,
       });
+
+      // Integrasikan temuan korpus eksternal (bila ada) ke sinyal skor similarity agar angka
+      // mencerminkan baik pengulangan internal maupun kecocokan terhadap sumber pembanding.
+      if (stats.scores?.similarity && Number.isFinite(similarityReport.corpus_similarity_percent) && similarityReport.corpus_similarity_percent > 0) {
+        const internalPct = Math.max(0, Math.min(100, Number(stats.scores.similarity.percent) || 0));
+        const extPct = Math.max(0, Math.min(100, Number(similarityReport.corpus_similarity_percent) || 0));
+        const combinedPct = Math.max(internalPct, Math.round(extPct * 0.65 + internalPct * 0.35));
+        stats.scores.similarity = {
+          ...stats.scores.similarity,
+          percent: Math.min(100, combinedPct),
+          signals: [
+            {
+              key: 'external_corpus_match',
+              label: `Kecocokan sumber pembanding (${similarityReport.total_sources_compared} sumber)`,
+              percent: extPct,
+            },
+            ...(stats.scores.similarity.signals || []),
+          ],
+        };
+      }
 
       const evidence = buildEvidenceBrief(stats, similarityReport);
       const chunkChars = Number(process.env.AI_CHUNK_CHARS) || (process.env.VERCEL ? 2800 : undefined);

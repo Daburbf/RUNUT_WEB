@@ -9,6 +9,10 @@ const COMMON_WORDS = new Set([
   'tidak', 'juga', 'dalam', 'atau', 'karena', 'oleh', 'sebagai', 'dapat', 'sudah', 'lebih',
   'agar', 'saat', 'telah', 'serta', 'para', 'namun', 'tetapi', 'jika', 'maka', 'saya',
   'kita', 'kami', 'mereka', 'dia', 'anda', 'nya', 'bisa', 'ada',
+  'bahwa', 'merupakan', 'tersebut', 'secara', 'melalui', 'berdasarkan', 'antara', 'menjadi',
+  'sehingga', 'memiliki', 'setiap', 'beberapa', 'yaitu', 'yakni', 'maupun', 'belum', 'sendiri',
+  'seluruh', 'semua', 'seperti', 'ketika', 'kembali', 'lainnya', 'sebuah', 'banyak', 'masih',
+  'harus', 'perlu', 'dilakukan', 'digunakan', 'menggunakan', 'sangat', 'hanya',
   'the', 'of', 'a', 'an', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were', 'have', 'has', 'not', 'but',
 ])
 
@@ -253,6 +257,8 @@ export function projectStatsToRevised(stats, projection) {
 
   if (stats.similarity_report && typeof stats.similarity_report === 'object') {
     const sr = { ...stats.similarity_report }
+    const origFindings = Array.isArray(sr.findings) ? sr.findings : []
+    const revisedLower = String(projection.revisedText || '').toLowerCase()
     if (Array.isArray(sr.findings)) {
       sr.findings = sr.findings
         .map((f) => {
@@ -260,6 +266,10 @@ export function projectStatsToRevised(stats, projection) {
             const m = mapSpan(f.start_pos, f.end_pos)
             if (!m) return null
             return { ...f, start_pos: m.start, end_pos: m.end }
+          }
+          const passage = String(f.original_passage || f.matching_phrase || '').trim().toLowerCase()
+          if (passage.length >= 12 && revisedLower && !revisedLower.includes(passage)) {
+            return null
           }
           return f
         })
@@ -276,6 +286,22 @@ export function projectStatsToRevised(stats, projection) {
           return q
         })
         .filter(Boolean)
+    }
+    if (origFindings.length > 0 && Number.isFinite(Number(sr.corpus_similarity_percent))) {
+      const origActionable = origFindings.filter((f) => f && f.category !== 'direct_quotation' && f.category !== 'properly_cited').length
+      const remActionable = sr.findings.filter((f) => f && f.category !== 'direct_quotation' && f.category !== 'properly_cited').length
+      if (origActionable > 0) {
+        sr.corpus_similarity_percent = Math.max(0, Math.round((Number(sr.corpus_similarity_percent) * remActionable) / origActionable))
+      }
+    }
+    if (sr.summary && typeof sr.summary === 'object') {
+      sr.summary = {
+        ...sr.summary,
+        total_findings: sr.findings.length,
+        unattributed_overlaps: sr.findings.filter((f) => f.category === 'unattributed_overlap').length,
+        close_paraphrases: sr.findings.filter((f) => f.category === 'close_paraphrase').length,
+        repeated_phrases: sr.findings.filter((f) => f.category === 'repeated_phrase').length,
+      }
     }
     next.similarity_report = sr
   }
@@ -378,14 +404,40 @@ export function computeTextMetrics(text) {
   }
 }
 
-const SIM_CATEGORIES = new Set(['repetition', 'sentence_pattern'])
+const SIM_CATEGORIES = new Set(['repetition', 'sentence_pattern', 'uniform_structure'])
 const AI_CATEGORIES = new Set(['sentence_pattern', 'uniform_structure', 'transition', 'style_consistency', 'repetition'])
 
+function computeRewriteNovelty(original, suggestion) {
+  const origWords = (String(original || '').toLowerCase().match(WORD_RE) || [])
+  const sugWords = (String(suggestion || '').toLowerCase().match(WORD_RE) || [])
+  if (!origWords.length || !sugWords.length) return 0
+  if (origWords.join(' ') === sugWords.join(' ')) return 0
+
+  const setA = new Set(origWords)
+  const setB = new Set(sugWords)
+  let inter = 0
+  for (const w of setA) if (setB.has(w)) inter += 1
+  const union = setA.size + setB.size - inter
+  const wordDiff = union > 0 ? 1 - inter / union : 0
+
+  if (origWords.length < 2 || sugWords.length < 2) {
+    return Math.max(0.55, wordDiff)
+  }
+  const biA = new Set()
+  const biB = new Set()
+  for (let i = 0; i < origWords.length - 1; i += 1) biA.add(`${origWords[i]} ${origWords[i + 1]}`)
+  for (let i = 0; i < sugWords.length - 1; i += 1) biB.add(`${sugWords[i]} ${sugWords[i + 1]}`)
+  let biInter = 0
+  for (const g of biB) if (biA.has(g)) biInter += 1
+  const biDiff = biB.size > 0 ? 1 - biInter / biB.size : wordDiff
+
+  return Math.max(0.45, Math.min(1, 0.55 * biDiff + 0.45 * wordDiff))
+}
+
 /**
- * Menghitung skor sesudah revisi secara deterministik dan realistis:
- * menggabungkan penurunan aktual dari teks revisi dengan kontribusi saran
- * yang telah diterapkan (sehingga similarity & indikator AI berkurang nyata
- * segera setelah perbaikan diterapkan).
+ * Menghitung skor sesudah revisi secara deterministik dan maksimal namun tetap jujur:
+ * menggabungkan penurunan aktual dari teks revisi, rasio temuan similarity yang terselesaikan,
+ * serta tingkat kebaruan struktur parafrase dari setiap saran yang diterapkan.
  */
 export function computePostRevisionScores({ originalText = '', revisedText = '', originalStats = {}, issues = [] }) {
   const before = originalStats?.scores || {}
@@ -400,17 +452,41 @@ export function computePostRevisionScores({ originalText = '', revisedText = '',
   const totalIssues = Math.max(1, list.length)
   const ratioApplied = applied.length / totalIssues
 
-  const simFindings = originalStats?.similarity_report?.findings || []
+  const novelties = applied.map((i) => computeRewriteNovelty(i.snippet, i.suggestion))
+  const avgNovelty = novelties.length
+    ? novelties.reduce((a, b) => a + b, 0) / novelties.length
+    : 0.65
+  const qualityFactor = 0.78 + 0.22 * Math.max(0, Math.min(1, avgNovelty))
+
+  const actionableSimFindings = (originalStats?.similarity_report?.findings || [])
+    .filter((f) => f && f.category !== 'direct_quotation' && f.category !== 'properly_cited')
+  const revisedLower = String(revisedText || '').toLowerCase()
+
   const overlapsSimFinding = (issue) => {
     const s = issue.start_pos ?? issue.start
     const e = issue.end_pos ?? issue.end
     if (!Number.isInteger(s) || !Number.isInteger(e)) return false
-    return simFindings.some((f) => Number.isInteger(f.start_pos) && Number.isInteger(f.end_pos) && s < f.end_pos && f.start_pos < e)
+    return actionableSimFindings.some((f) => Number.isInteger(f.start_pos) && Number.isInteger(f.end_pos) && s < f.end_pos && f.start_pos < e)
+  }
+
+  let resolvedSimCount = 0
+  for (const f of actionableSimFindings) {
+    const overlapsApplied = applied.some((i) => {
+      const s = i.start_pos ?? i.start
+      const e = i.end_pos ?? i.end
+      return Number.isInteger(s) && Number.isInteger(e) && Number.isInteger(f.start_pos) && Number.isInteger(f.end_pos) && s < f.end_pos && f.start_pos < e
+    })
+    const passage = String(f.original_passage || f.matching_phrase || '').trim().toLowerCase()
+    const goneFromRevised = passage.length >= 12 && !revisedLower.includes(passage)
+    if (overlapsApplied || goneFromRevised) resolvedSimCount += 1
   }
 
   const totalSimDrivers = list.filter((i) => SIM_CATEGORIES.has(i.category || i.type) || overlapsSimFinding(i)).length
   const appliedSimDrivers = applied.filter((i) => SIM_CATEGORIES.has(i.category || i.type) || overlapsSimFinding(i)).length
   const simDriverRatio = totalSimDrivers > 0 ? appliedSimDrivers / totalSimDrivers : ratioApplied
+  const resolvedSimRatio = actionableSimFindings.length > 0
+    ? resolvedSimCount / actionableSimFindings.length
+    : simDriverRatio
 
   const totalAiDrivers = list.filter((i) => AI_CATEGORIES.has(i.category || i.type)).length
   const appliedAiDrivers = applied.filter((i) => AI_CATEGORIES.has(i.category || i.type)).length
@@ -426,25 +502,31 @@ export function computePostRevisionScores({ originalText = '', revisedText = '',
     }
 
     const rawAfter = Math.max(0, Math.min(100, Math.round(Number(a?.percent) || 0)))
-    const weight = key === 'ai_usage'
-      ? (0.45 * ratioApplied + 0.2 * aiDriverRatio)
-      : (0.35 * ratioApplied + 0.25 * simDriverRatio)
+    const coverage = key === 'ai_usage'
+      ? (0.50 * ratioApplied + 0.50 * aiDriverRatio)
+      : (0.40 * ratioApplied + 0.35 * simDriverRatio + 0.25 * resolvedSimRatio)
 
-    // Penurunan proporsional berdasarkan jumlah saran diterapkan + perbaikan aktual pada teks
-    const proportionalDrop = Math.max(1, Math.round(bPct * Math.min(0.65, weight)))
+    // Penurunan maksimal hingga ~88% ketika seluruh temuan diterapkan dengan parafrase yang kuat,
+    // tetap proporsional & jujur ketika hanya sebagian saran yang diterapkan.
+    const dropFraction = Math.min(0.88, coverage * 0.88 * qualityFactor)
+    const proportionalDrop = Math.max(1, Math.round(bPct * dropFraction))
     const candidate = Math.min(rawAfter, bPct - proportionalDrop)
     const finalPct = Math.max(0, Math.min(bPct - 1, candidate))
     const scale = bPct > 0 ? finalPct / bPct : 1
 
     const baseSignals = (b.signals?.length ? b.signals : a?.signals) || []
-    const signals = baseSignals.map((origSig, idx) => {
-      const afterSig = a?.signals?.[idx]
+    const signals = baseSignals.map((origSig) => {
+      const afterSig = a?.signals?.find((x) => x.key === origSig.key)
       const origP = Math.max(0, Math.round(Number(origSig.percent) || 0))
       if (origP === 0) return { ...origSig, percent: 0 }
+      if (origSig.key === 'external_corpus_match') {
+        const nextExt = Math.max(0, Math.round(origP * (1 - Math.min(0.92, resolvedSimRatio * qualityFactor))))
+        return { ...origSig, percent: Math.min(origP, nextExt) }
+      }
       const scaledP = Math.round(origP * scale)
       const measuredP = afterSig ? Math.round(Number(afterSig.percent) || 0) : scaledP
-      const nextP = Math.max(0, Math.min(origP, Math.round((scaledP + Math.min(origP, measuredP)) / 2)))
-      return { ...origSig, percent: nextP }
+      const nextP = Math.max(0, Math.min(origP, Math.min(scaledP, measuredP) + Math.round(Math.abs(scaledP - measuredP) * 0.2)))
+      return { ...origSig, percent: Math.min(origP, nextP) }
     })
 
     return {
@@ -461,5 +543,8 @@ export function computePostRevisionScores({ originalText = '', revisedText = '',
       similarity: adjustMetric('similarity'),
       ai_usage: adjustMetric('ai_usage'),
     },
+    resolved_similarity_findings: resolvedSimCount,
+    total_similarity_findings: actionableSimFindings.length,
+    average_rewrite_novelty: Math.round(avgNovelty * 100) / 100,
   }
 }

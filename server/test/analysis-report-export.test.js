@@ -1,13 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import request from 'supertest';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { buildAnalysisReport, HIGHLIGHT_LEGEND } from '../src/services/reports/analysisReportService.js';
 import { generateAnalysisReportPdf } from '../src/services/reports/reportPdfService.js';
 import { generateAnalysisReportDocx } from '../src/services/reports/reportDocxService.js';
 import { annotateOriginalDocx, annotateOriginalPdf } from '../src/services/reports/annotatedDocumentService.js';
+import { verifyCertificateToken } from '../src/services/reports/certificateService.js';
+import { computeBackendPostRevision } from '../src/services/postRevision.js';
+import { discoverMultiSources } from '../src/services/similarity.js';
+import { validateAiIssues } from '../src/services/aiValidate.js';
 import { inspectPdf } from '../src/services/pdfEditor.js';
 import { verifyDocxPreservation } from '../src/services/docxEditor.js';
+import { createApp } from '../src/app.js';
 
 function createSampleAnalyzedBundle() {
   const originalText = [
@@ -161,29 +167,208 @@ test('Analysis Report Model: builds all 6 color highlight categories, multiple f
   assert.equal(report.similarity_overview.overall_similarity_percent, 33);
 });
 
-test('Analysis Report Exports: generates clean multi-page PDF & DOCX reports with ZERO RUNUT watermarks or creator metadata', async () => {
-  const report = buildAnalysisReport(createSampleAnalyzedBundle());
+test('Analysis Report Exports: generates multi-page PDF & DOCX reports with RUNUT logo, verification certificate, and scannable QR code', async () => {
+  const report = buildAnalysisReport({
+    ...createSampleAnalyzedBundle(),
+    publicBaseUrl: 'https://runut-web.vercel.app',
+  });
 
-  // 1. PDF Analysis Report
+  // Verification metadata & cryptographic signature are valid
+  assert.ok(report.verification);
+  assert.match(report.verification.certificate_id, /^RNT-\d{4}-[A-F0-9]{10}$/);
+  assert.ok(report.verification.verification_url.startsWith('https://runut-web.vercel.app/#/verifikasi?c='));
+  const verified = verifyCertificateToken(report.verification.verification_token);
+  assert.equal(verified.valid, true);
+  assert.equal(verified.certificate.certificate_id, report.verification.certificate_id);
+
+  // Tampered token MUST fail verification
+  const tampered = verifyCertificateToken(`${report.verification.verification_token.slice(0, -4)}XXXX`);
+  assert.equal(tampered.valid, false);
+
+  // 1. PDF Analysis Report (includes RUNUT logo + QR code PNG images on page 1 + certificate text)
   const pdfBuf = await generateAnalysisReportPdf(report);
   assert.ok(pdfBuf.slice(0, 5).toString('latin1').startsWith('%PDF-'));
   const pdfInfo = await inspectPdf(pdfBuf);
   assert.ok(pdfInfo.page_count >= 2);
   assert.ok(pdfInfo.text.includes('DOCUMENT ANALYSIS REPORT'));
+  assert.ok(pdfInfo.text.includes('RUNUT'));
+  assert.ok(pdfInfo.text.includes('SERTIFIKAT BUKTI PEMERIKSAAN RUNUT'));
+  assert.ok(pdfInfo.text.includes(report.verification.certificate_id));
   assert.ok(pdfInfo.text.includes('F-001'));
   assert.ok(pdfInfo.text.includes('Open Access NLP Study'));
-  assert.ok(!/\brut?nut\b/i.test(pdfInfo.text), 'PDF report must not contain RUNUT watermark');
-  const loadedPdf = await PDFDocument.load(pdfBuf);
-  assert.ok(!/runut/i.test(String(loadedPdf.getCreator() || '')));
+  assert.ok(pdfInfo.pages[0].image_count >= 2, `Cover page must embed RUNUT logo and QR code images, found ${pdfInfo.pages[0].image_count}`);
 
-  // 2. DOCX Analysis Report
+  // 2. DOCX Analysis Report (includes embedded PNG logo + QR image media + certificate details)
   const docxBuf = await generateAnalysisReportDocx(report);
   const zip = await JSZip.loadAsync(docxBuf);
   const docXml = await zip.file('word/document.xml').async('string');
+  const mediaFiles = Object.keys(zip.files).filter((k) => k.startsWith('word/media/') && !zip.files[k].dir);
   assert.ok(docXml.includes('Document Analysis Report'));
+  assert.ok(docXml.includes('RUNUT'));
+  assert.ok(docXml.includes('SERTIFIKAT BUKTI PEMERIKSAAN RUNUT'));
+  assert.ok(docXml.includes(report.verification.certificate_id));
   assert.ok(docXml.includes('DBEAFE')); // Blue shading
   assert.ok(docXml.includes('FEE2E2')); // Red shading
-  assert.ok(!/runut/i.test(docXml));
+  assert.ok(mediaFiles.length >= 2, `DOCX report must embed RUNUT logo and QR PNG images, found ${mediaFiles.length}`);
+});
+
+test('Public Certificate Verification API (/api/verify): accepts signed report QR token and rejects tampered tokens without auth', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'test';
+  try {
+    const app = createApp();
+    const report = buildAnalysisReport({
+      ...createSampleAnalyzedBundle(),
+      publicBaseUrl: 'https://runut-web.vercel.app',
+    });
+
+    const okRes = await request(app)
+      .get('/api/verify')
+      .query({ c: report.verification.verification_token });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.body.valid, true);
+    assert.equal(okRes.body.certificate.certificate_id, report.verification.certificate_id);
+    assert.equal(okRes.body.certificate.title, 'Laporan Penelitian Akademik');
+
+    const badRes = await request(app)
+      .get('/api/verify')
+      .query({ c: `${report.verification.verification_token}tampered` });
+    assert.equal(badRes.status, 400);
+    assert.equal(badRes.body.valid, false);
+
+    const missingRes = await request(app).get('/api/verify');
+    assert.equal(missingRes.status, 400);
+    assert.equal(missingRes.body.valid, false);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+});
+
+test('Maximal similarity reduction, parallel multi-source timeout resilience, and multi-sentence paraphrase validation', async () => {
+  // 1. Multi-sentence paraphrase with sentence-start capitalization is NOT falsely flagged as dropped proper noun
+  const text = 'Sistem informasi ini memproses data secara manual. Sistem informasi ini juga memerlukan waktu lama untuk verifikasi.';
+  const { valid } = validateAiIssues({
+    issues: [{
+      type: 'repetition',
+      start: 0,
+      end: text.length,
+      text,
+      explanation: 'Dua kalimat berurutan mengulang pembuka dan struktur yang sama.',
+      suggestion: 'Pengolahan data secara manual membuat proses verifikasi pada aplikasi tersebut memakan waktu cukup lama.',
+    }],
+  }, text);
+  assert.equal(valid.length, 1);
+  assert.equal(valid[0].needs_manual_review, false, 'Parafrase multi-kalimat tanpa nama proper hilang harus bisa diterapkan otomatis');
+
+  // 2. Backend post-revision drops high similarity maximally into Safe (<20%) when all issues are applied with genuine paraphrasing
+  const bundle = createSampleAnalyzedBundle();
+  bundle.analysis.stats.scores = {
+    similarity: { percent: 68, label: 'Similarity', signals: [] },
+    ai_usage: { percent: 62, label: 'Penggunaan AI', signals: [] },
+  };
+  const appliedIssues = bundle.issues.map((i) => ({ ...i, decision: 'applied' }));
+  const post = computeBackendPostRevision({
+    originalText: bundle.document.original_text,
+    originalStats: bundle.analysis.stats,
+    issues: appliedIssues,
+  });
+  assert.ok(post.after_scores.similarity.percent < 20, `Similarity setelah semua saran diterapkan harus turun ke zona Aman (<20%), dapat ${post.after_scores.similarity.percent}%`);
+  assert.ok(post.after_scores.similarity.delta <= -45, `Penurunan similarity harus signifikan, dapat ${post.after_scores.similarity.delta}%`);
+
+  // 3. discoverMultiSources runs in parallel and keeps fast Crossref/OpenAlex hits even when another provider stalls
+  const mockFetch = async (url, { signal } = {}) => {
+    if (url.includes('api.semanticscholar.org')) {
+      return new Promise((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    }
+    if (url.includes('api.crossref.org')) {
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            message: {
+              items: [{
+                DOI: '10.1000/crossref-test',
+                title: ['Evaluasi Usability Aplikasi Web Akademik'],
+                abstract: '<p>Evaluasi usability pada aplikasi web akademik berbasis user-centered design meningkatkan efektivitas navigasi mahasiswa.</p>',
+                URL: 'https://doi.org/10.1000/crossref-test',
+              }],
+            },
+          };
+        },
+      };
+    }
+    return { ok: true, status: 200, async json() { return { results: [] }; } };
+  };
+
+  const discovered = await discoverMultiSources(
+    'Evaluasi usability website akademik berbasis user-centered design meningkatkan efektivitas navigasi mahasiswa pada antarmuka analisis dokumen ilmiah.',
+    { fetchImpl: mockFetch, timeoutMs: 400, maxBudgetMs: 600 },
+  );
+  assert.ok(discovered.sources.some((s) => s.doi === '10.1000/crossref-test'), 'Crossref source must be retained even when Semantic Scholar stalls');
+});
+
+test('Document Preview API (/api/documents/:id/preview): streams original PDF inline for owner at 0 tokens and blocks other users (403)', async () => {
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'test';
+  try {
+    const app = createApp();
+    const { documents, users } = await import('../src/repositories/index.js');
+    const { saveOriginalUploadPersistent } = await import('../src/services/fileStore.js');
+
+    const emailA = `prevA_${Date.now()}@runut.test`;
+    const emailB = `prevB_${Date.now()}@runut.test`;
+    const regA = await request(app).post('/api/auth/register').send({ name: 'User A', email: emailA, password: 'Password123!' });
+    const regB = await request(app).post('/api/auth/register').send({ name: 'User B', email: emailB, password: 'Password123!' });
+    assert.equal(regA.status, 201);
+    assert.equal(regB.status, 201);
+    const userA = await users.findByEmail(emailA);
+
+    const pdfDoc = await PDFDocument.create();
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    pdfDoc.addPage([595, 842]).drawText('Halaman sampul laporan asli untuk pratinjau visual.', { x: 56, y: 740, size: 12, font });
+    const origPdfBuf = Buffer.from(await pdfDoc.save({ useObjectStreams: false }));
+
+    const doc = await documents.create({
+      user_id: userA.id,
+      title: 'Uji Pratinjau PDF',
+      original_text: 'Halaman sampul laporan asli untuk pratinjau visual.',
+      word_count: 8,
+      token_cost: 1,
+      file_name: 'uji-pratinjau.pdf',
+    });
+    await saveOriginalUploadPersistent(doc.id, {
+      userId: userA.id,
+      buffer: origPdfBuf,
+      ext: 'pdf',
+      originalName: 'uji-pratinjau.pdf',
+    });
+
+    const binaryParser = (res, cb) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => cb(null, Buffer.concat(chunks)));
+    };
+
+    const okPreview = await request(app)
+      .get(`/api/documents/${doc.id}/preview?variant=original`)
+      .set('Authorization', `Bearer ${regA.body.accessToken}`)
+      .buffer(true)
+      .parse(binaryParser);
+    assert.equal(okPreview.status, 200);
+    assert.equal(okPreview.headers['content-type'], 'application/pdf');
+    assert.equal(okPreview.headers['x-document-format'], 'pdf');
+    assert.equal(Buffer.compare(okPreview.body, origPdfBuf), 0);
+
+    const forbiddenPreview = await request(app)
+      .get(`/api/documents/${doc.id}/preview?variant=original`)
+      .set('Authorization', `Bearer ${regB.body.accessToken}`);
+    assert.equal(forbiddenPreview.status, 403);
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
 });
 
 test('Annotated Original Exports: adds color highlights to DOCX & PDF copies while preserving original structure and keeping originals immutable', async () => {

@@ -12,6 +12,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "docx-preview": "^0.4.1",
+    "jszip": "^3.10.2",
+    "pdfjs-dist": "^4.10.38",
     "vue": "^3.4.0",
     "vue-router": "^4.3.0"
   },

@@ -1,8 +1,14 @@
-// Professional Multi-Page PDF Analysis Report Generator.
-// Generates a clean 12-section academic analysis report with color-coded highlights
-// (Blue, Red, Orange, Yellow, Green, Gray), clickable source URLs, and clean numeric
-// pagination. Contains ZERO RUNUT watermarks, logos, promotional footers, or creator branding.
+// Professional Multi-Page PDF Analysis Report & RUNUT Verification Certificate Generator.
+// Generates a structured academic analysis report with official RUNUT branding, scannable
+// verification QR certificate, color-coded highlights, clickable source URLs, and pagination.
+// Note: Revised user documents (/download) remain 100% watermark-free; only this separate
+// Analysis Report carries the RUNUT verification certificate and QR code.
 import { PDFDocument, StandardFonts, rgb, PDFName, PDFString } from 'pdf-lib';
+import {
+  buildReportCertificate,
+  renderRunutLogoPng,
+  renderCertificateQrPng,
+} from './certificateService.js';
 
 const PAGE_W = 595.28;
 const PAGE_H = 841.89;
@@ -76,10 +82,27 @@ function addLinkAnnotation(pdfDoc, page, rect, url) {
 
 export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBuffer = null } = {}) {
   const doc = await PDFDocument.create();
-  doc.setTitle(clean(`Document Analysis Report - ${report.document_info.title}`));
+  doc.setTitle(clean(`RUNUT Document Analysis Report - ${report.document_info.title}`));
+  doc.setCreator('RUNUT Verification Certificate Engine');
 
   const regular = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
+
+  const verification = report.verification || buildReportCertificate({
+    documentId: report.document_info?.document_id || '',
+    title: report.document_info?.title || 'Document',
+    wordCount: report.document_info?.word_count || 0,
+    similarityPercent: report.similarity_overview?.overall_similarity_percent ?? 0,
+    aiPercent: report.ai_indicator_overview?.flagged_text_percent ?? 0,
+    appliedCount: report.writing_quality_summary?.applied_count || 0,
+    totalIssues: report.writing_quality_summary?.total_issues || 0,
+    checkedAt: report.document_info?.analysis_date,
+  });
+
+  const [logoImg, qrImg] = await Promise.all([
+    doc.embedPng(renderRunutLogoPng(192)),
+    renderCertificateQrPng(verification.verification_url, 240).then((buf) => doc.embedPng(buf)),
+  ]);
 
   const reportPages = [];
   let page = doc.addPage([PAGE_W, PAGE_H]);
@@ -127,12 +150,33 @@ export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBu
     }
   };
 
-  y = PAGE_H - 130;
-  page.drawRectangle({ x: MARGIN, y: y + 36, width: 48, height: 4, color: rgb(0.145, 0.388, 0.922) });
-  page.drawText('DOCUMENT ANALYSIS REPORT', { x: MARGIN, y, size: 22, font: bold, color: rgb(0.07, 0.07, 0.07) });
-  y -= 28;
-  drawParagraph(report.document_info.title, { size: 14, font: bold, color: rgb(0.2, 0.2, 0.2), lead: 20 });
-  y -= 16;
+  // ---- Official RUNUT Header Bar (Swiss Editorial Style) ----
+  page.drawRectangle({ x: MARGIN, y: PAGE_H - 36, width: CONTENT_W, height: 4, color: rgb(1, 0.188, 0) });
+  page.drawImage(logoImg, { x: MARGIN, y: PAGE_H - 86, width: 38, height: 38 });
+  page.drawText('RUNUT', { x: MARGIN + 48, y: PAGE_H - 64, size: 20, font: bold, color: rgb(0.05, 0.05, 0.05) });
+  page.drawText('OFFICIAL ANALYSIS REPORT & VERIFICATION CERTIFICATE', {
+    x: MARGIN + 48,
+    y: PAGE_H - 79,
+    size: 7.5,
+    font: bold,
+    color: rgb(0.35, 0.35, 0.35),
+  });
+
+  // Right-aligned verification badge
+  const badgeW = 152;
+  const badgeX = PAGE_W - MARGIN - badgeW;
+  page.drawRectangle({ x: badgeX, y: PAGE_H - 84, width: badgeW, height: 34, color: rgb(0.07, 0.07, 0.07) });
+  page.drawRectangle({ x: badgeX, y: PAGE_H - 84, width: 4, height: 34, color: rgb(1, 0.188, 0) });
+  page.drawText('VERIFIED BY RUNUT', { x: badgeX + 11, y: PAGE_H - 64, size: 7.5, font: bold, color: rgb(1, 0.35, 0.2) });
+  page.drawText(clean(verification.certificate_id), { x: badgeX + 11, y: PAGE_H - 76, size: 8.5, font: bold, color: rgb(1, 1, 1) });
+
+  page.drawRectangle({ x: MARGIN, y: PAGE_H - 96, width: CONTENT_W, height: 1.5, color: rgb(0.08, 0.08, 0.08) });
+
+  y = PAGE_H - 122;
+  page.drawText('DOCUMENT ANALYSIS REPORT', { x: MARGIN, y, size: 17, font: bold, color: rgb(0.07, 0.07, 0.07) });
+  y -= 22;
+  drawParagraph(report.document_info.title, { size: 12.5, font: bold, color: rgb(0.2, 0.2, 0.2), lead: 17 });
+  y -= 8;
   drawKeyValueRows([
     ['Filename', report.document_info.filename],
     ['Document Type', report.document_info.document_type],
@@ -144,8 +188,104 @@ export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBu
     ['Analysis Status', report.document_info.analysis_status],
   ]);
 
+  // ---- Official Verification Certificate Box with Scannable QR Code ----
+  const certH = 118;
+  ensureSpace(certH + 14);
+  y -= 4;
+  const certBottomY = y - certH;
+  page.drawRectangle({
+    x: MARGIN,
+    y: certBottomY,
+    width: CONTENT_W,
+    height: certH,
+    color: rgb(0.975, 0.975, 0.975),
+    borderColor: rgb(0.08, 0.08, 0.08),
+    borderWidth: 1.5,
+  });
+  page.drawRectangle({ x: MARGIN, y: certBottomY, width: 4, height: certH, color: rgb(1, 0.188, 0) });
+
+  // QR Code panel on the right
+  const qrSize = 84;
+  const qrBoxX = MARGIN + CONTENT_W - qrSize - 16;
+  const qrBoxY = certBottomY + 22;
+  page.drawRectangle({
+    x: qrBoxX - 3,
+    y: qrBoxY - 3,
+    width: qrSize + 6,
+    height: qrSize + 6,
+    color: rgb(1, 1, 1),
+    borderColor: rgb(0.82, 0.82, 0.82),
+    borderWidth: 0.75,
+  });
+  page.drawImage(qrImg, { x: qrBoxX, y: qrBoxY, width: qrSize, height: qrSize });
+  addLinkAnnotation(doc, page, [qrBoxX, qrBoxY, qrBoxX + qrSize, qrBoxY + qrSize], verification.verification_url);
+  page.drawText('PINDAI VERIFIKASI', {
+    x: qrBoxX + 4,
+    y: certBottomY + 9,
+    size: 7,
+    font: bold,
+    color: rgb(0.15, 0.15, 0.15),
+  });
+
+  // Certificate details on the left
+  const certTextX = MARGIN + 14;
+  const certTextMaxW = CONTENT_W - qrSize - 44;
+  let cy = certBottomY + certH - 18;
+  page.drawText('SERTIFIKAT BUKTI PEMERIKSAAN RUNUT', {
+    x: certTextX,
+    y: cy,
+    size: 9.5,
+    font: bold,
+    color: rgb(1, 0.188, 0),
+  });
+  cy -= 14;
+  page.drawText(clean(`Certificate ID: ${verification.certificate_id}   |   Status: ${verification.status}`), {
+    x: certTextX,
+    y: cy,
+    size: 8.5,
+    font: bold,
+    color: rgb(0.08, 0.08, 0.08),
+  });
+  cy -= 13;
+  page.drawText(clean(`Document Fingerprint (SHA-256): ${verification.document_sha256_short}...`), {
+    x: certTextX,
+    y: cy,
+    size: 8,
+    font: regular,
+    color: rgb(0.22, 0.22, 0.22),
+  });
+  cy -= 13;
+  page.drawText(clean(
+    `Similarity: ${verification.similarity_percent}%   |   AI Indicators: ${verification.ai_indicator_percent}%   |   Revisions Applied: ${verification.revisions_applied}`,
+  ), {
+    x: certTextX,
+    y: cy,
+    size: 8,
+    font: bold,
+    color: rgb(0.12, 0.12, 0.12),
+  });
+  cy -= 13;
+  page.drawText(clean(`Checked At: ${String(verification.checked_at).replace('T', ' ').replace('Z', ' UTC')}`), {
+    x: certTextX,
+    y: cy,
+    size: 8,
+    font: regular,
+    color: rgb(0.25, 0.25, 0.25),
+  });
+  cy -= 13;
+  const stmtLines = wrapLines(verification.statement, regular, 7.5, certTextMaxW).slice(0, 2);
+  for (const sl of stmtLines) {
+    page.drawText(sl, { x: certTextX, y: cy, size: 7.5, font: regular, color: rgb(0.32, 0.32, 0.32) });
+    cy -= 10;
+  }
+  const rawUrlDisplay = clean(`Verifikasi: ${verification.verification_url}`);
+  const urlDisplay = rawUrlDisplay.length > 72 ? `${rawUrlDisplay.slice(0, 69)}...` : rawUrlDisplay;
+  page.drawText(urlDisplay, { x: certTextX, y: certBottomY + 9, size: 7.2, font: regular, color: rgb(0.145, 0.388, 0.922) });
+  addLinkAnnotation(doc, page, [certTextX, certBottomY + 6, certTextX + certTextMaxW, certBottomY + 18], verification.verification_url);
+
+  y = certBottomY - 12;
+
   // Color Legend on Cover Page
-  y -= 14;
   drawHeading('Highlight Color Legend');
   for (const item of report.highlight_legend) {
     const palette = COLOR_MAP[item.color] || COLOR_MAP.gray;
@@ -172,8 +312,14 @@ export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBu
   ]);
 
   drawHeading('2. Similarity Summary');
-  drawKeyValueRows([
+  const simRows = [
     ['Textual Similarity (%)', report.similarity_overview.measurable ? `${report.similarity_overview.overall_similarity_percent}%` : 'Not calculated (no external corpus)'],
+    ...(report.similarity_overview.similarity_reduction_percent > 0
+      ? [[
+          'Post-Revision Similarity',
+          `${report.similarity_overview.after_revision_similarity_percent}% (reduced by ${report.similarity_overview.similarity_reduction_percent}% from ${report.similarity_overview.before_revision_similarity_percent}%)`,
+        ]]
+      : []),
     ['Matching Passages', report.similarity_overview.matching_passages],
     ['Exact Matches', report.similarity_overview.exact_matches],
     ['Close Textual Matches', report.similarity_overview.close_textual_matches],
@@ -183,7 +329,8 @@ export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBu
     ['Full-Text Accessible Sources', report.similarity_overview.full_text_accessible_sources],
     ['Metadata-Only Sources', report.similarity_overview.metadata_only_sources],
     ['User-Provided References', report.similarity_overview.user_provided_references],
-  ]);
+  ];
+  drawKeyValueRows(simRows);
   drawParagraph(`Method: ${report.similarity_overview.calculation_method}`, { size: 8.5, color: rgb(0.3, 0.3, 0.3), lead: 12 });
   drawParagraph(`Scope: ${report.similarity_overview.scope_note}`, { size: 8.5, color: rgb(0.3, 0.3, 0.3), lead: 12 });
 
@@ -328,13 +475,20 @@ export async function generateAnalysisReportPdf(report, { annotatedOriginalPdfBu
   y -= 4;
   for (const l of report.limitations) drawParagraph(`- ${l}`, { size: 8.5, color: rgb(0.3, 0.3, 0.3), lead: 12 });
 
-  // Number only generated report pages so embedded original template pages keep their own footers.
+  // Number & stamp only generated report pages so embedded original template pages keep their own footers.
   const totalPages = doc.getPageCount();
   const allPages = doc.getPages();
   for (let i = 0; i < allPages.length; i++) {
     if (!reportPages.includes(allPages[i])) continue;
+    allPages[i].drawText(clean(`RUNUT Verification Certificate  |  ID: ${verification.certificate_id}`), {
+      x: MARGIN,
+      y: 26,
+      size: 7.5,
+      font: regular,
+      color: rgb(0.45, 0.45, 0.45),
+    });
     allPages[i].drawText(`${i + 1} / ${totalPages}`, {
-      x: PAGE_W / 2 - 14,
+      x: PAGE_W - MARGIN - 34,
       y: 26,
       size: 8,
       font: regular,
