@@ -66,6 +66,17 @@ const badge = () => {
       <p class="mt-2.5 text-[12px] leading-relaxed text-black/65">
         {{ issue.explanation }}
       </p>
+
+      <p
+        v-if="issue.needs_manual_review"
+        class="mt-2 flex items-start gap-1.5 border border-amber-700/35 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-950"
+      >
+        <i class="fa-solid fa-triangle-exclamation mt-0.5 shrink-0 text-amber-700"></i>
+        <span>
+          <strong>Peringatan:</strong>
+          {{ (issue.review_reasons && issue.review_reasons.length) ? `Periksa kembali (${issue.review_reasons.join(', ')}).` : 'Periksa kembali angka, nama, atau makna kalimat.' }}
+        </span>
+      </p>
     </div>
 
     <div v-if="status() === 'active'" class="flex gap-2 px-3.5 pb-3.5" :aria-busy="busy">

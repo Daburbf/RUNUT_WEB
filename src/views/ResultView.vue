@@ -278,7 +278,7 @@ const issues = computed(() => draft.value?.issues || [])
 const statusOf = (i) => i.decision || 'active'
 const decided = computed(() => issues.value.filter((i) => statusOf(i) !== 'active'))
 const appliedIssues = computed(() => issues.value.filter((i) => statusOf(i) === 'applied'))
-const activeSafeIssues = computed(() => issues.value.filter((i) => statusOf(i) === 'active' && !i.needs_manual_review))
+const activeIssues = computed(() => issues.value.filter((i) => statusOf(i) === 'active'))
 const manualReviewCount = computed(() => issues.value.filter((i) => statusOf(i) === 'active' && i.needs_manual_review).length)
 const visible = computed(() => issues.value.filter((i) => !filter.value || canon(i.category || i.type) === filter.value))
 const revised = computed(() => doc.value?.revised_text || draft.value?.revised_text || doc.value?.original_text || '')
@@ -566,7 +566,6 @@ async function sendDecision(body, okMsg, id = null) {
 }
 
 function accept(issue) {
-  if (issue.needs_manual_review && !confirm('Saran ini ditandai PERLU CEK MANUAL karena berisiko mengubah makna. Terapkan tetap?')) return
   sendDecision({ decisions: [{ id: issue.id, decision: 'applied', confirm_manual: true }] }, 'Saran diterapkan.', issue.id)
 }
 
@@ -580,21 +579,16 @@ function resetIssue(issue) {
 
 function acceptAll() {
   moreEl.value?.removeAttribute('open')
-  if (!activeSafeIssues.value.length) {
-    say('Tidak ada saran aman yang belum diterapkan.')
+  if (!activeIssues.value.length) {
+    say('Semua saran sudah ditinjau.')
     return
   }
-  sendDecision({ accept_all: true }, `${activeSafeIssues.value.length} saran aman diterapkan sekaligus.`)
-}
-
-function acceptAllManual() {
-  moreEl.value?.removeAttribute('open')
-  const manualTargets = issues.value.filter((i) => statusOf(i) === 'active' && i.needs_manual_review)
-  if (!manualTargets.length) return
-  if (!confirm(`Terapkan ${manualTargets.length} saran berstatus PERLU CEK MANUAL? Pastikan angka, nama, dan sitasi tetap sesuai.`)) return
+  const hasWarn = manualReviewCount.value > 0
   sendDecision(
-    { decisions: manualTargets.map((i) => ({ id: i.id, decision: 'applied', confirm_manual: true })) },
-    `${manualTargets.length} saran cek manual berhasil diterapkan.`,
+    { decisions: activeIssues.value.map((i) => ({ id: i.id, decision: 'applied', confirm_manual: true })) },
+    hasWarn
+      ? `${activeIssues.value.length} saran diterapkan (termasuk ${manualReviewCount.value} dengan peringatan — harap tinjau kembali maknanya).`
+      : `${activeIssues.value.length} saran diterapkan sekaligus.`,
   )
 }
 
@@ -1479,12 +1473,12 @@ async function copyRevised() {
                     <div v-if="!hasFix" class="mt-8 flex flex-wrap items-center justify-between gap-3 border-t-2 border-black/15 bg-[#F2F2F2] px-4 py-3 text-xs">
                       <span class="font-medium text-black/70">Belum ada saran yang diterapkan.</span>
                       <button
-                        v-if="activeSafeIssues.length"
+                        v-if="activeIssues.length"
                         type="button"
                         class="swiss-snap border border-black bg-black px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-white hover:border-[#FF3000] hover:bg-[#FF3000]"
                         @click="acceptAll"
                       >
-                        Terapkan Semua Saran Aman
+                        Terapkan Semua Saran
                       </button>
                     </div>
                   </div>
@@ -1555,35 +1549,30 @@ async function copyRevised() {
             <div class="h-full bg-[#FF3000] transition-[width] duration-300" :style="{ width: progress + '%' }"></div>
           </div>
 
-          <!-- Bar Aksi Cepat Temuan (Terapkan Semua / Cek Manual) -->
+          <!-- Bar Aksi Cepat Temuan (Terapkan Semua + Peringatan Non-Blokir) -->
           <div
-            v-if="activeSafeIssues.length || manualReviewCount"
-            class="flex flex-wrap items-center gap-2 border-b border-black/15 bg-[#FAFAFA] px-3 py-2"
+            v-if="activeIssues.length"
+            class="space-y-2 border-b border-black/15 bg-[#FAFAFA] px-3 py-2.5"
           >
             <button
-              v-if="activeSafeIssues.length"
               type="button"
               :disabled="busy"
-              class="swiss-snap flex min-h-[34px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
+              class="swiss-snap flex min-h-[36px] w-full items-center justify-center gap-1.5 whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
               @click="acceptAll"
             >
               <i class="fa-solid fa-check-double"></i>
-              <span>Terapkan Semua ({{ activeSafeIssues.length }})</span>
+              <span>Terapkan Semua ({{ activeIssues.length }})</span>
             </button>
-            <button
+            <p
               v-if="manualReviewCount"
-              type="button"
-              :disabled="busy"
-              :class="[
-                'swiss-snap flex min-h-[34px] items-center justify-center gap-1.5 whitespace-nowrap border-2 border-black bg-white px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-black hover:border-[#FF3000] hover:bg-[#FF3000] hover:text-white disabled:opacity-40',
-                !activeSafeIssues.length ? 'flex-1' : '',
-              ]"
-              title="Terapkan seluruh saran yang ditandai perlu cek manual (meminta konfirmasi)"
-              @click="acceptAllManual"
+              class="flex items-start gap-1.5 border border-amber-700/35 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-snug text-amber-950"
+              role="note"
             >
-              <i class="fa-solid fa-shield-halved"></i>
-              <span>Cek Manual ({{ manualReviewCount }})</span>
-            </button>
+              <i class="fa-solid fa-triangle-exclamation mt-0.5 shrink-0 text-amber-700"></i>
+              <span>
+                <strong>Peringatan:</strong> {{ manualReviewCount }} saran menyentuh angka, nama, atau istilah penting. Semua tetap diterapkan saat klik <strong>Terapkan Semua</strong> — harap periksa kembali maknanya.
+              </span>
+            </p>
           </div>
 
           <!-- Daftar Kartu Saran -->
