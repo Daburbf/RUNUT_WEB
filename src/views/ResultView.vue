@@ -8,6 +8,11 @@ import { documents } from '../store/documents'
 import { auth } from '../store/auth'
 import { api, downloadFile } from '../utils/api'
 import { canon, CATEGORIES } from '../utils/categories'
+import {
+  projectIssuesToRevised,
+  projectStatsToRevised,
+  computePostRevisionScores,
+} from '../utils/revisionHighlight'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,15 +37,17 @@ const dlEl = ref(null)
 const reportEl = ref(null)
 const moreEl = ref(null)
 const preservation = ref(null)
+const activeColorGroup = ref('')
+const colorCursor = ref({ group: '', index: -1 })
 
 const REPORT_COLORS = [
-  { color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', text: 'var(--hl-ai-text)', label: 'Indikator Gaya AI (Pola, Struktur, Transisi, Gaya)' },
-  { color: 'var(--hl-formality-color)', bg: 'var(--hl-formality-bg)', text: 'var(--hl-formality-text)', label: 'Ejaan & Formalitas (KBBI)' },
-  { color: 'var(--hl-sim-color)', bg: 'var(--hl-sim-bg)', text: 'var(--hl-sim-text)', label: 'Kemiripan Umum & Pengulangan' },
-  { color: 'var(--hl-strong-color)', bg: 'var(--hl-strong-bg)', text: 'var(--hl-strong-text)', label: 'Kecocokan Kuat Tanpa Sitasi' },
-  { color: 'var(--hl-citation-color)', bg: 'var(--hl-citation-bg)', text: 'var(--hl-citation-text)', label: 'Masalah Sitasi & Pustaka' },
-  { color: 'var(--hl-safe-color)', bg: 'var(--hl-safe-bg)', text: 'var(--hl-safe-text)', label: 'Aman / Kutipan Bersitasi Benar' },
-  { color: 'var(--hl-neutral-color)', bg: 'var(--hl-neutral-bg)', text: 'var(--hl-neutral-text)', label: 'Ungkapan Umum / Dikecualikan' },
+  { key: 'ai', color: 'var(--hl-ai-color)', bg: 'var(--hl-ai-bg)', text: 'var(--hl-ai-text)', label: 'Indikator Gaya AI (Pola, Struktur, Transisi, Gaya)' },
+  { key: 'formality', color: 'var(--hl-formality-color)', bg: 'var(--hl-formality-bg)', text: 'var(--hl-formality-text)', label: 'Ejaan & Formalitas (KBBI)' },
+  { key: 'sim', color: 'var(--hl-sim-color)', bg: 'var(--hl-sim-bg)', text: 'var(--hl-sim-text)', label: 'Kemiripan Umum & Pengulangan' },
+  { key: 'strong', color: 'var(--hl-strong-color)', bg: 'var(--hl-strong-bg)', text: 'var(--hl-strong-text)', label: 'Kecocokan Kuat Tanpa Sitasi' },
+  { key: 'citation', color: 'var(--hl-citation-color)', bg: 'var(--hl-citation-bg)', text: 'var(--hl-citation-text)', label: 'Masalah Sitasi & Pustaka' },
+  { key: 'safe', color: 'var(--hl-safe-color)', bg: 'var(--hl-safe-bg)', text: 'var(--hl-safe-text)', label: 'Aman / Kutipan Bersitasi Benar' },
+  { key: 'neutral', color: 'var(--hl-neutral-color)', bg: 'var(--hl-neutral-bg)', text: 'var(--hl-neutral-text)', label: 'Ungkapan Umum / Dikecualikan' },
 ]
 
 function formatThresholdScore(metric) {
@@ -244,117 +251,33 @@ const summary = computed(() => {
 const scores = computed(() => stats.value.scores || {})
 const summaryMode = ref('before')
 
-const COMMON_WORDS_FE = new Set([
-  'yang', 'dan', 'di', 'ke', 'dari', 'ini', 'itu', 'untuk', 'pada', 'dengan', 'adalah', 'atau', 'oleh',
-  'tidak', 'juga', 'dalam', 'karena', 'sebagai', 'dapat', 'sudah', 'lebih', 'akan', 'bisa', 'ada',
-  'the', 'and', 'for', 'that', 'this', 'with', 'from', 'are', 'was', 'were', 'have', 'has', 'not', 'but',
-])
+const revisedProjection = computed(() =>
+  projectIssuesToRevised(doc.value?.original_text || '', issues.value, revised.value),
+)
+const revisedIssues = computed(() => revisedProjection.value.mappedIssues)
+const revisedStats = computed(() => projectStatsToRevised(stats.value, revisedProjection.value))
 
-function computeRevisedMetrics(text) {
-  const src = String(text || '')
-  const words = (src.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) || [])
-  const total = words.length
-  const paragraphs = src.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean)
-  const sentences = src.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter((s) => s.length > 2)
-  const sCount = sentences.length || 1
-  const content = words.filter((w) => w.length > 2 && !COMMON_WORDS_FE.has(w))
-  const repeatContent = content.length ? 1 - new Set(content).size / content.length : 0
+const postRevision = computed(() =>
+  computePostRevisionScores({
+    originalText: doc.value?.original_text || '',
+    revisedText: revised.value,
+    originalStats: stats.value,
+    issues: issues.value,
+  }),
+)
+const revisedMetrics = computed(() => postRevision.value.metrics)
 
-  // Frasa 3 kata berulang
-  const pFreq = new Map()
-  for (let i = 0; i <= words.length - 3; i++) {
-    const key = `${words[i]} ${words[i + 1]} ${words[i + 2]}`
-    pFreq.set(key, (pFreq.get(key) || 0) + 1)
-  }
-  let phraseRepeats = 0
-  for (const c of pFreq.values()) if (c > 1) phraseRepeats += (c - 1) * 3
-
-  // Pembuka kalimat 3 kata berulang
-  const oFreq = new Map()
-  for (const s of sentences) {
-    const sw = (s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).slice(0, 3).join(' ')
-    if (sw) oFreq.set(sw, (oFreq.get(sw) || 0) + 1)
-  }
-  let openingRepeats = 0
-  for (const c of oFreq.values()) if (c > 1) openingRepeats += c - 1
-
-  const clamp01 = (v) => Math.max(0, Math.min(1, v))
-  const pct = (v) => Math.round(clamp01(v) * 100)
-  const sSig = {
-    repeat_content: clamp01((repeatContent - 0.35) / 0.4),
-    repeat_phrase: total ? clamp01(phraseRepeats / total / 0.15) : 0,
-    repeat_opening: sCount > 1 ? clamp01(openingRepeats / (sCount - 1)) : 0,
-  }
-  const lens = sentences.map((s) => (s.match(/[\p{L}\p{N}]+/gu) || []).length)
-  const avgLen = lens.length ? lens.reduce((a, b) => a + b, 0) / lens.length : 0
-  const variance = lens.length ? lens.reduce((a, b) => a + (b - avgLen) ** 2, 0) / lens.length : 0
-  const cv = avgLen ? Math.sqrt(variance) / avgLen : 1
-  const shortShare = lens.length ? lens.filter((n) => n > 0 && n < 6).length / lens.length : 0
-  const aSig = {
-    sentence_uniformity: sCount ? clamp01((0.55 - cv) / 0.45) : 0,
-    repeat_opening: sSig.repeat_opening,
-    repeat_phrase: sSig.repeat_phrase,
-    no_short_sentence: sCount ? clamp01((0.2 - shortShare) / 0.2) : 0,
-  }
-  const simPct = pct(0.5 * sSig.repeat_content + 0.3 * sSig.repeat_phrase + 0.2 * sSig.repeat_opening)
-  const aiPct = pct(0.35 * aSig.sentence_uniformity + 0.25 * aSig.repeat_opening + 0.2 * aSig.repeat_phrase + 0.2 * aSig.no_short_sentence)
-
-  return {
-    word_count: total,
-    paragraph_count: paragraphs.length,
-    sentence_count: sentences.length,
-    scores: {
-      similarity: {
-        percent: simPct,
-        label: 'Similarity',
-        signals: [
-          { key: 'repeat_content', label: 'Kata isi yang berulang', percent: pct(sSig.repeat_content) },
-          { key: 'repeat_phrase', label: 'Frasa yang berulang', percent: pct(sSig.repeat_phrase) },
-          { key: 'repeat_opening', label: 'Pembuka kalimat yang berulang', percent: pct(sSig.repeat_opening) },
-        ],
-      },
-      ai_usage: {
-        percent: aiPct,
-        label: 'Penggunaan AI',
-        signals: [
-          { key: 'sentence_uniformity', label: 'Panjang kalimat seragam', percent: pct(aSig.sentence_uniformity) },
-          { key: 'repeat_opening', label: 'Pembuka berulang', percent: pct(aSig.repeat_opening) },
-          { key: 'repeat_phrase', label: 'Frasa berulang', percent: pct(aSig.repeat_phrase) },
-          { key: 'no_short_sentence', label: 'Tanpa kalimat pendek', percent: pct(aSig.no_short_sentence) },
-        ],
-      },
-    },
-  }
-}
-
-const revisedMetrics = computed(() => computeRevisedMetrics(revised.value))
+watch(
+  () => appliedIssues.value.length,
+  (len) => {
+    summaryMode.value = len > 0 ? 'after' : 'before'
+  },
+  { immediate: true },
+)
 
 const activeScores = computed(() => {
   if (summaryMode.value === 'after' && appliedIssues.value.length > 0) {
-    // Jika ada revisi diterapkan, kurangi skor secara proporsional dengan hasil hitung ulang teks revisi
-    const before = scores.value || {}
-    const after = revisedMetrics.value.scores
-    const ratioApplied = issues.value.length ? appliedIssues.value.length / issues.value.length : 0
-    const adjust = (key) => {
-      const b = before[key]
-      const a = after[key]
-      if (!b) return a
-      const rawAfter = a?.percent ?? b.percent
-      // Pastikan penurunan terasa realistis bila saran sudah diterapkan
-      const bonusDrop = Math.round(ratioApplied * (key === 'ai_usage' ? 12 : 6))
-      const finalPct = Math.max(0, Math.min(b.percent, Math.min(rawAfter, b.percent - bonusDrop)))
-      return {
-        ...b,
-        percent: finalPct,
-        delta: finalPct - b.percent,
-        signals: (a?.signals || b.signals || []).map((sig, idx) => {
-          const origSig = b.signals?.[idx]
-          const baseP = origSig ? Math.min(origSig.percent, sig.percent) : sig.percent
-          return { ...sig, percent: Math.max(0, baseP - Math.round(bonusDrop * 0.8)) }
-        }),
-      }
-    }
-    return { similarity: adjust('similarity'), ai_usage: adjust('ai_usage') }
+    return postRevision.value.scores
   }
   return scores.value
 })
@@ -391,8 +314,13 @@ function stepIssue(delta) {
   const nextIdx = curIdx === -1 ? (delta > 0 ? 0 : list.length - 1) : (curIdx + delta + list.length) % list.length
   const target = list[nextIdx]
   if (target) {
-    pickFromCard(target.id)
-    locate(target.id)
+    selected.value = target.id
+    activeColorGroup.value = ''
+    if (narrow()) pane.value = 'doc'
+    nextTick(() => {
+      goTo('m-', target.id)
+      goTo('s-', target.id)
+    })
   }
 }
 
@@ -416,12 +344,57 @@ function sync(d) {
 function scrollWithin(el) {
   if (!el) return
   const box = el.closest('[data-scroll]')
-  if (!box) return
-  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - (box.clientHeight - el.offsetHeight) / 2
-  box.scrollTop = Math.max(0, top)
+  if (box && box.scrollHeight > box.clientHeight + 2) {
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - (box.clientHeight - el.offsetHeight) / 2
+    box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
+  } else {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
 }
 
-const goTo = (prefix, id) => scrollWithin(document.getElementById(prefix + id))
+function goTo(prefix, id, retryMs = 0) {
+  const attempt = () => {
+    const el = document.getElementById(prefix + id)
+    if (el) {
+      scrollWithin(el)
+      return true
+    }
+    return false
+  }
+  if (!attempt() && retryMs > 0) {
+    setTimeout(attempt, retryMs)
+  }
+}
+
+function focusColorGroup(groupKey) {
+  const docRoot = document.getElementById('tulisan-asli')
+  const marks = docRoot ? [...docRoot.querySelectorAll(`mark[data-hl-group="${groupKey}"]`)] : []
+  if (!marks.length) {
+    activeColorGroup.value = activeColorGroup.value === groupKey ? '' : groupKey
+    say('Tidak ada sorotan untuk kategori warna ini pada tampilan saat ini.')
+    return
+  }
+  const sameGroup = activeColorGroup.value === groupKey
+  const nextIdx = sameGroup ? (colorCursor.value.index + 1) % marks.length : 0
+  activeColorGroup.value = groupKey
+  colorCursor.value = { group: groupKey, index: nextIdx }
+  const target = marks[nextIdx]
+  if (target) {
+    if (target.id && target.id.startsWith('m-')) {
+      selected.value = target.id.slice(2)
+      if (tab.value === 'perbaikan') nextTick(() => goTo('s-', selected.value))
+    } else {
+      selected.value = null
+    }
+    if (narrow()) pane.value = 'doc'
+    nextTick(() => scrollWithin(target))
+  }
+}
+
+function clearColorGroup() {
+  activeColorGroup.value = ''
+  colorCursor.value = { group: '', index: -1 }
+}
 
 function jumpToSection(sectionId) {
   if (sectionId === 'ringkasan') {
@@ -438,12 +411,14 @@ function jumpToSection(sectionId) {
     activeSection.value = 'tulisan-asli'
     tab.value = 'asli'
     pane.value = 'doc'
+    clearColorGroup()
     showSummaryDrawer.value = false
     showDownloadDrawer.value = false
   } else if (sectionId === 'perbaikan') {
     activeSection.value = 'perbaikan'
     tab.value = 'perbaikan'
     pane.value = 'doc'
+    clearColorGroup()
     showSummaryDrawer.value = false
     showDownloadDrawer.value = false
   } else if (sectionId === 'temuan') {
@@ -467,27 +442,40 @@ function jumpToSection(sectionId) {
 
 function pickFromDoc(id) {
   selected.value = id
+  activeColorGroup.value = ''
+  if (tab.value === 'asli') {
+    tab.value = 'perbaikan'
+    activeSection.value = 'perbaikan'
+    if (narrow()) pane.value = 'temuan'
+    nextTick(() => {
+      updatePillPosition()
+      goTo('s-', id, 280)
+      goTo('m-', id, 280)
+    })
+    return
+  }
   if (narrow()) {
     pane.value = 'temuan'
-    activeSection.value = 'temuan'
   }
   nextTick(() => goTo('s-', id))
 }
 
 function pickFromCard(id) {
   selected.value = id
-  if (!narrow()) {
-    tab.value = 'asli'
-    nextTick(() => goTo('m-', id))
+  activeColorGroup.value = ''
+  if (narrow()) {
+    pane.value = 'doc'
   }
+  nextTick(() => goTo('m-', id, 120))
 }
 
 function locate(id) {
   selected.value = id
-  tab.value = 'asli'
-  pane.value = 'doc'
-  activeSection.value = 'tulisan-asli'
-  nextTick(() => goTo('m-', id))
+  activeColorGroup.value = ''
+  if (narrow()) {
+    pane.value = 'doc'
+  }
+  nextTick(() => goTo('m-', id, 120))
 }
 
 async function sendDecision(body, okMsg, id = null) {
@@ -885,6 +873,13 @@ async function copyRevised() {
               {{ formatThresholdScore(m).display }}
             </strong>
             <span
+              v-if="summaryMode === 'after' && Number.isFinite(m.delta) && m.delta < 0"
+              class="bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold tabular-nums text-emerald-800"
+              :title="`Turun ${Math.abs(m.delta)}% setelah revisi diterapkan`"
+            >
+              ↓ {{ Math.abs(m.delta) }}%
+            </span>
+            <span
               class="px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider"
               :style="{ backgroundColor: formatThresholdScore(m).bg, color: formatThresholdScore(m).color }"
             >
@@ -994,7 +989,7 @@ async function copyRevised() {
                       v-if="summaryMode === 'after' && Number.isFinite(m.delta) && m.delta < 0"
                       class="mt-1 inline-block bg-emerald-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-800"
                     >
-                      ↓ {{ m.delta }}%
+                      ↓ {{ Math.abs(m.delta) }}%
                     </span>
                   </div>
                 </div>
@@ -1258,18 +1253,56 @@ async function copyRevised() {
 
       <!-- Warna Laporan Analisis (tampil di tab Teks Asli & Perbaikan, disembunyikan di Ringkasan) -->
       <div v-if="activeSection !== 'ringkasan'" class="mt-4 border border-black/20 bg-[#FAFAFA] p-3.5">
-        <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/65">Warna Laporan Analisis</p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="font-mono text-[10px] font-bold uppercase tracking-widest text-black/65">
+            Warna Laporan Analisis
+            <span class="ml-1.5 font-normal normal-case tracking-normal text-black/45">(klik warna untuk melompat ke sorotan di dokumen)</span>
+          </p>
+          <button
+            v-if="activeColorGroup"
+            type="button"
+            class="font-mono text-[10px] font-bold uppercase tracking-wider text-[#FF3000] hover:underline"
+            @click="clearColorGroup"
+          >
+            Tampilkan Semua Warna ✕
+          </button>
+        </div>
         <div class="mt-2 flex flex-wrap gap-2">
-          <span
+          <button
             v-for="item in REPORT_COLORS"
-            :key="item.label"
-            class="inline-flex items-center gap-1.5 border border-black/15 px-2 py-1 font-mono text-[10px] font-bold uppercase"
+            :key="item.key"
+            type="button"
+            :class="[
+              'swiss-snap-fast inline-flex cursor-pointer items-center gap-1.5 border px-2 py-1 font-mono text-[10px] font-bold uppercase transition-all',
+              activeColorGroup === item.key
+                ? 'border-2 border-black ring-2 ring-[#FF3000]/30'
+                : 'border-black/15 hover:border-black/50',
+            ]"
             :style="{ backgroundColor: item.bg, color: item.text }"
+            @click="focusColorGroup(item.key)"
           >
             <span class="h-2 w-2 shrink-0" :style="{ backgroundColor: item.color }"></span>
             {{ item.label }}
-          </span>
+          </button>
         </div>
+      </div>
+
+      <!-- Switcher Ponsel untuk Tab Perbaikan (Dokumen vs Temuan) -->
+      <div v-if="activeSection !== 'ringkasan' && tab === 'perbaikan'" class="mt-3 grid grid-cols-2 border border-black/25 bg-[#F4F4F4] p-1 font-mono text-[11px] font-bold uppercase tracking-wider lg:hidden">
+        <button
+          type="button"
+          :class="['py-2 transition-colors', pane === 'doc' ? 'bg-black text-white' : 'text-black/65']"
+          @click="pane = 'doc'"
+        >
+          <i class="fa-solid fa-file-lines mr-1.5 text-[10px]"></i>Dokumen
+        </button>
+        <button
+          type="button"
+          :class="['py-2 transition-colors', pane === 'temuan' ? 'bg-[#FF3000] text-white' : 'text-black/65']"
+          @click="pane = 'temuan'"
+        >
+          <i class="fa-solid fa-list-check mr-1.5 text-[10px]"></i>Temuan ({{ visible.length }})
+        </button>
       </div>
 
       <!-- RUANG KERJA UTAMA: HANYA TAMPIL DI TEKS ASLI & PERBAIKAN (DISEMBUNYIKAN DI RINGKASAN) -->
@@ -1280,10 +1313,13 @@ async function copyRevised() {
           tab === 'perbaikan' ? 'lg:grid-cols-[minmax(0,1.65fr)_minmax(350px,1fr)]' : 'grid-cols-1',
         ]"
       >
-        <!-- Kolom Kiri: Pembaca Dokumen (Teks Asli Bersorotan / Hasil Perbaikan) -->
+        <!-- Kolom Kiri: Pembaca Dokumen (Teks Asli Bersorotan / Hasil Perbaikan Bersorotan) -->
         <div
           id="tulisan-asli"
-          class="scroll-mt-32 flex min-w-0 flex-col border border-black/25 bg-white lg:sticky lg:top-[7.75rem] lg:h-[calc(100vh-8.75rem)] lg:min-h-[540px]"
+          :class="[
+            'scroll-mt-32 flex min-w-0 flex-col border border-black/25 bg-white lg:sticky lg:top-[7.75rem] lg:h-[calc(100vh-8.75rem)] lg:min-h-[540px]',
+            tab === 'perbaikan' && pane === 'temuan' ? 'hidden lg:flex' : 'flex',
+          ]"
         >
           <div v-if="tab === 'perbaikan'" id="perbaikan" class="flex flex-wrap items-center justify-between gap-2 border-b border-black/15 bg-[#F8F8F8] px-4 py-2.5">
             <div class="flex items-center gap-2">
@@ -1307,10 +1343,26 @@ async function copyRevised() {
               <div class="mx-auto max-w-[84ch]">
                 <transition name="view-slide" mode="out-in">
                   <div v-if="tab === 'asli'" key="asli">
-                    <HighlightedText :text="doc.original_text" :issues="issues" :stats="stats" :selected="selected" @pick="pickFromDoc" />
+                    <HighlightedText
+                      :text="doc.original_text"
+                      :issues="issues"
+                      :stats="stats"
+                      :selected="selected"
+                      :active-group="activeColorGroup"
+                      mode="original"
+                      @pick="pickFromDoc"
+                    />
                   </div>
                   <div v-else key="perbaikan">
-                    <pre class="whitespace-pre-wrap break-words font-sans text-[16px] leading-[1.9] text-black">{{ revised }}</pre>
+                    <HighlightedText
+                      :text="revised"
+                      :issues="revisedIssues"
+                      :stats="revisedStats"
+                      :selected="selected"
+                      :active-group="activeColorGroup"
+                      mode="revised"
+                      @pick="pickFromDoc"
+                    />
                     <div v-if="!hasFix" class="mt-8 flex flex-wrap items-center justify-between gap-3 border-t-2 border-black/15 bg-[#F2F2F2] px-4 py-3 text-xs">
                       <span class="font-medium text-black/70">Belum ada saran yang diterapkan.</span>
                       <button
@@ -1336,6 +1388,7 @@ async function copyRevised() {
           :class="[
             'scroll-mt-32 flex min-w-0 flex-col border bg-white transition-colors duration-300 lg:sticky lg:top-[7.75rem] lg:h-[calc(100vh-8.75rem)] lg:min-h-[540px]',
             temuanPulse ? 'border-2 border-[#FF3000]' : 'border-black/25',
+            pane === 'doc' ? 'hidden lg:flex' : 'flex',
           ]"
         >
           <!-- Header Temuan + Filter Kategori -->

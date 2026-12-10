@@ -1,4 +1,5 @@
 <script setup>
+import { computed } from 'vue'
 import { CATEGORIES, canon } from '../utils/categories'
 const props = defineProps({
   issue: Object,
@@ -8,8 +9,8 @@ const props = defineProps({
 })
 defineEmits(['accept', 'reject', 'reset', 'pick', 'locate'])
 
-const meta = CATEGORIES[canon(props.issue.category || props.issue.type)]
-const status = () => props.issue.decision || 'active'
+const meta = computed(() => CATEGORIES[canon(props.issue?.category || props.issue?.type)])
+const status = () => props.issue?.decision || 'active'
 const badge = () => {
   const s = status()
   return s === 'applied' ? 'Diterapkan' : s === 'rejected' ? 'Ditolak' : ''
@@ -43,24 +44,24 @@ const badge = () => {
       <button
         type="button"
         class="swiss-snap-fast flex h-7 w-7 shrink-0 items-center justify-center border border-black/15 bg-white text-[10px] text-black/55 hover:border-black hover:bg-black hover:text-white"
-        :class="{ 'ml-auto': !badge() }"
+        :class="{ 'ml-auto': !badge(), '!border-[#FF3000] !bg-[#FF3000] !text-white': selected }"
         :aria-label="'Lihat temuan ' + index + ' di teks'"
-        title="Sorot posisi di teks asli"
+        title="Sorot & gulir ke posisi di dokumen"
         @click.stop="$emit('locate', issue.id)"
       >
         <i class="fa-solid fa-location-crosshairs"></i>
       </button>
     </div>
 
-    <div class="px-3.5 py-3.5">
-      <button type="button" class="block w-full text-left" @click="$emit('pick', issue.id)">
+    <div class="px-3.5 py-3.5 cursor-pointer" @click="$emit('pick', issue.id)">
+      <div class="block w-full text-left">
         <p class="border-l-2 pl-3 font-mono text-[11px] leading-relaxed text-black/55" :style="{ borderColor: meta.color }">
           "{{ issue.snippet }}"
         </p>
         <div class="mt-2.5 border border-black/10 bg-[#F5F5F5] px-3 py-2.5 text-[13px] font-medium leading-relaxed text-black">
           <span class="mr-1.5 font-mono text-[9px] font-bold uppercase tracking-widest text-[#FF3000]">Saran →</span>{{ issue.suggestion }}
         </div>
-      </button>
+      </div>
 
       <p class="mt-2.5 text-[12px] leading-relaxed text-black/65">
         {{ issue.explanation }}

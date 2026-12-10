@@ -94,6 +94,18 @@ mark.swiss-mark:hover {
   outline-offset: 1px;
 }
 mark.swiss-mark:focus-visible { outline: 2px solid #FF3000; outline-offset: 2px; }
+mark.swiss-mark-active {
+  background: #111111 !important;
+  color: #ffffff !important;
+  border-color: #FF3000 !important;
+  box-shadow: 0 0 0 3px rgba(255, 48, 0, 0.28);
+  animation: swissMarkPulse 650ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes swissMarkPulse {
+  0% { box-shadow: 0 0 0 0 rgba(255, 48, 0, 0.65); }
+  60% { box-shadow: 0 0 0 6px rgba(255, 48, 0, 0.2); }
+  100% { box-shadow: 0 0 0 3px rgba(255, 48, 0, 0.28); }
+}
 
 /* ---- Ringkasan bawaan <details> tanpa penanda bawaan ---- */
 summary.summary-plain::-webkit-details-marker { display: none; }
@@ -303,6 +315,12 @@ summary.summary-plain::marker { content: ''; }
   html:not([data-theme="light"]) mark.swiss-mark:hover {
     outline-color: rgba(255, 255, 255, 0.35);
   }
+  html:not([data-theme="light"]) mark.swiss-mark-active {
+    background: #FF3000 !important;
+    color: #ffffff !important;
+    border-color: #ffffff !important;
+    box-shadow: 0 0 0 3px rgba(255, 48, 0, 0.4);
+  }
 
   html:not([data-theme="light"]) ::-webkit-scrollbar-track { background: #141414; }
   html:not([data-theme="light"]) ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); }
@@ -423,6 +441,12 @@ html[data-theme="dark"] .swiss-diagonal {
 }
 html[data-theme="dark"] mark.swiss-mark:hover {
   outline-color: rgba(255, 255, 255, 0.35);
+}
+html[data-theme="dark"] mark.swiss-mark-active {
+  background: #FF3000 !important;
+  color: #ffffff !important;
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 3px rgba(255, 48, 0, 0.4);
 }
 html[data-theme="dark"] ::-webkit-scrollbar-track { background: #141414; }
 html[data-theme="dark"] ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.28); }

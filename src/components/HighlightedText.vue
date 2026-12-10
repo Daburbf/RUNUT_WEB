@@ -7,10 +7,20 @@ const props = defineProps({
   issues: Array,
   stats: Object,
   selected: String,
+  mode: { type: String, default: 'original' }, // 'original' | 'revised'
+  activeGroup: { type: String, default: '' },
 })
 const emit = defineEmits(['pick'])
 
 const statusOf = (i) => i.decision || 'active'
+
+function issueGroup(i) {
+  if (props.mode === 'revised' && statusOf(i) === 'applied') return 'safe'
+  const c = canon(i.category || i.type)
+  if (c === 'formality') return 'formality'
+  if (c === 'repetition') return 'sim'
+  return 'ai'
+}
 
 function escapeRegex(str) {
   return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -75,6 +85,7 @@ const deterministicMarks = computed(() => {
         s,
         e,
         priority: 2,
+        group: 'citation',
         color: 'var(--hl-citation-color)',
         bg: 'var(--hl-citation-bg)',
         badge: 'Masalah Sitasi & Pustaka',
@@ -89,14 +100,17 @@ const deterministicMarks = computed(() => {
     let color = 'var(--hl-sim-color)'
     let bg = 'var(--hl-sim-bg)'
     let badge = 'Kemiripan Umum'
+    let group = 'sim'
     if (f.category === 'unattributed_overlap' || f.category === 'close_paraphrase') {
       color = 'var(--hl-strong-color)'
       bg = 'var(--hl-strong-bg)'
       badge = 'Kecocokan Kuat Tanpa Sitasi'
+      group = 'strong'
     } else if (f.category === 'direct_quotation' || f.category === 'properly_cited') {
       color = 'var(--hl-safe-color)'
       bg = 'var(--hl-safe-bg)'
       badge = 'Kutipan Bersitasi Benar'
+      group = 'safe'
     }
 
     const priority = (f.category === 'unattributed_overlap' || f.category === 'close_paraphrase') ? 2 : 3
@@ -112,6 +126,7 @@ const deterministicMarks = computed(() => {
         s: f.start_pos,
         e: f.end_pos,
         priority,
+        group,
         color,
         bg,
         badge,
@@ -127,6 +142,7 @@ const deterministicMarks = computed(() => {
         s,
         e,
         priority,
+        group,
         color,
         bg,
         badge,
@@ -149,6 +165,7 @@ const deterministicMarks = computed(() => {
         s: q.start_pos,
         e: q.end_pos,
         priority: q.has_citation ? 3 : 2,
+        group: q.has_citation ? 'safe' : 'citation',
         color: q.has_citation ? 'var(--hl-safe-color)' : 'var(--hl-citation-color)',
         bg: q.has_citation ? 'var(--hl-safe-bg)' : 'var(--hl-citation-bg)',
         badge: q.has_citation ? 'Kutipan Langsung Bersitasi' : 'Kutipan Langsung Tanpa Sitasi',
@@ -172,6 +189,7 @@ const deterministicMarks = computed(() => {
             s,
             e,
             priority: 3,
+            group: 'safe',
             color: 'var(--hl-safe-color)',
             bg: 'var(--hl-safe-bg)',
             badge: 'Aman / Sitasi Terdeteksi',
@@ -195,6 +213,7 @@ const deterministicMarks = computed(() => {
           s: cm.index,
           e: cm.index + cm[0].length,
           priority: 3,
+          group: 'safe',
           color: 'var(--hl-safe-color)',
           bg: 'var(--hl-safe-bg)',
           badge: 'Aman / Kutipan Bersitasi Benar',
@@ -214,6 +233,7 @@ const deterministicMarks = computed(() => {
         s: bibStart,
         e: headingEnd,
         priority: 4,
+        group: 'neutral',
         color: 'var(--hl-neutral-color)',
         bg: 'var(--hl-neutral-bg)',
         badge: 'Ungkapan Umum / Dikecualikan',
@@ -231,8 +251,15 @@ const parts = computed(() => {
   const out = []
 
   const aiMarks = [...(props.issues || [])]
-    .filter((i) => statusOf(i) !== 'rejected')
-    .map((i) => ({ ...i, s: i.start_pos ?? i.start, e: i.end_pos ?? i.end, priority: 1, isIssue: true }))
+    .filter((i) => statusOf(i) !== 'rejected' || props.selected === i.id)
+    .map((i) => ({
+      ...i,
+      s: i.start_pos ?? i.start,
+      e: i.end_pos ?? i.end,
+      priority: props.selected === i.id ? 0 : 1,
+      isIssue: true,
+      group: issueGroup(i),
+    }))
     .filter((i) => Number.isInteger(i.s) && Number.isInteger(i.e) && i.s >= 0 && i.e > i.s && i.e <= text.length)
 
   // Prioritaskan saran AI lalu temuan dengan prioritas lebih tinggi; hindari overlap
@@ -260,22 +287,50 @@ const parts = computed(() => {
 
 const cat = (i) => CATEGORIES[canon(i.category || i.type)]
 
+function isDimmed(m) {
+  return Boolean(props.activeGroup) && m.group !== props.activeGroup && props.selected !== m.id
+}
+
 function markStyle(m) {
   if (m.isIssue) {
+    if (props.selected === m.id) return {}
+    if (props.mode === 'revised' && statusOf(m) === 'applied') {
+      return {
+        background: 'var(--hl-safe-bg)',
+        borderColor: 'var(--hl-safe-color)',
+        opacity: isDimmed(m) ? 0.25 : 1,
+      }
+    }
+    if (statusOf(m) === 'rejected') {
+      return {
+        background: 'var(--hl-neutral-bg)',
+        borderColor: 'var(--hl-neutral-color)',
+        opacity: isDimmed(m) ? 0.25 : 0.85,
+      }
+    }
     const meta = cat(m)
-    if (props.selected === m.id) return { background: '#000000', color: '#FFFFFF', borderColor: '#000000' }
     return {
       background: meta.bg,
       borderColor: meta.color,
+      opacity: isDimmed(m) ? 0.25 : 1,
     }
   }
   return {
     background: m.bg,
     borderColor: m.color,
+    opacity: isDimmed(m) ? 0.25 : 1,
   }
 }
 
-const label = (m) => (m.isIssue ? `${cat(m).label} - ${m.snippet || ''}` : m.title)
+const markTitle = (m) => {
+  if (!m.isIssue) return m.title
+  const base = cat(m).label
+  if (props.mode === 'revised' && statusOf(m) === 'applied') return `Sudah diterapkan · ${base}`
+  if (statusOf(m) === 'rejected') return `Ditolak · ${base}`
+  return base
+}
+
+const label = (m) => (m.isIssue ? `${markTitle(m)} - ${m.snippet || ''}` : m.title)
 </script>
 
 <template>
@@ -284,11 +339,15 @@ const label = (m) => (m.isIssue ? `${cat(m).label} - ${m.snippet || ''}` : m.tit
       <mark
         v-if="p.mark && p.mark.isIssue"
         :id="'m-' + p.mark.id"
+        :data-hl-group="p.mark.group"
         role="button"
         tabindex="0"
         :aria-label="label(p.mark)"
-        :title="cat(p.mark).label"
-        class="swiss-mark scroll-mt-24 border-b-2"
+        :title="markTitle(p.mark)"
+        :class="[
+          'swiss-mark scroll-mt-24 border-b-2',
+          selected === p.mark.id && 'swiss-mark-active',
+        ]"
         :style="markStyle(p.mark)"
         @click="emit('pick', p.mark.id)"
         @keydown.enter.prevent="emit('pick', p.mark.id)"
@@ -296,8 +355,9 @@ const label = (m) => (m.isIssue ? `${cat(m).label} - ${m.snippet || ''}` : m.tit
       >{{ p.t }}</mark>
       <mark
         v-else-if="p.mark"
+        :data-hl-group="p.mark.group"
         :title="p.mark.title"
-        class="rounded-[2px] border-b-2 px-0.5 text-inherit"
+        class="rounded-[2px] border-b-2 px-0.5 text-inherit transition-opacity duration-200"
         :style="markStyle(p.mark)"
       >{{ p.t }}</mark>
       <span v-else>{{ p.t }}</span>

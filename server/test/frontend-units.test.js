@@ -17,6 +17,12 @@ import {
 } from '../../src/utils/categories.js';
 
 import {
+  projectIssuesToRevised,
+  projectStatsToRevised,
+  computePostRevisionScores,
+} from '../../src/utils/revisionHighlight.js';
+
+import {
   TOKEN_PACKAGES as BE_PACKAGES,
   MIN_ANALYSIS_WORDS as BE_MIN_WORDS,
   WORDS_PER_TOKEN as BE_WORDS_PER_TOKEN,
@@ -102,4 +108,139 @@ test('FE-04: Integritas router SPA (seluruh target komponen view ada & tidak mem
   assert.equal(/localStorage|sessionStorage/.test(apiSrc), false, 'api.js tidak boleh menyimpan token di Web Storage');
   assert.ok(apiSrc.includes('credentials: \'include\''), 'api.js harus mengirim cookie HttpOnly');
   assert.ok(apiSrc.includes('refreshing ??='), 'api.js harus menggunakan mutex refresh tunggal');
+});
+
+test('FE-05: projectIssuesToRevised() memetakan koordinat temuan aktif, diterapkan, dan ditolak secara presisi', () => {
+  const original = 'Sistem ini sangat sangat penting. Selain itu, sistem ini bekerja dengan cepat (Budi, 2024).';
+  const s1 = original.indexOf('sangat sangat');
+  const e1 = s1 + 'sangat sangat'.length;
+  const s2 = original.indexOf('Selain itu');
+  const e2 = s2 + 'Selain itu'.length;
+  const s3 = original.indexOf('bekerja dengan cepat');
+  const e3 = s3 + 'bekerja dengan cepat'.length;
+
+  const issues = [
+    { id: 'i1', category: 'repetition', start_pos: s1, end_pos: e1, snippet: 'sangat sangat', suggestion: 'amat krusial bagi analisis', decision: 'applied' },
+    { id: 'i2', category: 'transition', start_pos: s2, end_pos: e2, snippet: 'Selain itu', suggestion: 'Di samping itu', decision: 'active' },
+    { id: 'i3', category: 'formality', start_pos: s3, end_pos: e3, snippet: 'bekerja dengan cepat', suggestion: 'beroperasi secara efisien', decision: 'rejected' },
+  ];
+
+  const proj = projectIssuesToRevised(original, issues);
+  assert.equal(
+    proj.revisedText,
+    'Sistem ini amat krusial bagi analisis penting. Selain itu, sistem ini bekerja dengan cepat (Budi, 2024).',
+  );
+
+  const m1 = proj.mappedIssues.find((i) => i.id === 'i1');
+  const m2 = proj.mappedIssues.find((i) => i.id === 'i2');
+  const m3 = proj.mappedIssues.find((i) => i.id === 'i3');
+
+  assert.equal(proj.revisedText.slice(m1.start_pos, m1.end_pos), 'amat krusial bagi analisis');
+  assert.equal(proj.revisedText.slice(m2.start_pos, m2.end_pos), 'Selain itu');
+  assert.equal(proj.revisedText.slice(m3.start_pos, m3.end_pos), 'bekerja dengan cepat');
+});
+
+test('FE-06: projectStatsToRevised() menggeser posisi sitasi & menghapus temuan similarity yang sudah diperbaiki', () => {
+  const original = 'Kalimat plagiat persis di sini. Sitasi benar (Sari, 2023).\n\nDaftar Pustaka\nSari (2023).';
+  const simStart = original.indexOf('Kalimat plagiat persis di sini.');
+  const simEnd = simStart + 'Kalimat plagiat persis di sini.'.length;
+  const citeStart = original.indexOf('(Sari, 2023)');
+  const citeEnd = citeStart + '(Sari, 2023)'.length;
+  const bibStart = original.indexOf('Daftar Pustaka');
+
+  const issues = [
+    {
+      id: 'fix-1',
+      category: 'sentence_pattern',
+      start_pos: simStart,
+      end_pos: simEnd,
+      snippet: 'Kalimat plagiat persis di sini.',
+      suggestion: 'Uraian orisinal yang telah disusun ulang.',
+      decision: 'applied',
+    },
+  ];
+  const stats = {
+    citation_report: {
+      bibliography_start: bibStart,
+      in_text_citations: [{ raw: '(Sari, 2023)', position: citeStart, end_position: citeEnd, matched: true }],
+      direct_quotations: [],
+    },
+    similarity_report: {
+      findings: [
+        { category: 'unattributed_overlap', start_pos: simStart, end_pos: simEnd, original_passage: 'Kalimat plagiat persis di sini.' },
+      ],
+    },
+  };
+
+  const proj = projectIssuesToRevised(original, issues);
+  const nextStats = projectStatsToRevised(stats, proj);
+
+  assert.equal(nextStats.similarity_report.findings.length, 0, 'Temuan similarity yang sudah diperbaiki harus hilang dari sorotan revisi');
+  const mappedCite = nextStats.citation_report.in_text_citations[0];
+  assert.equal(proj.revisedText.slice(mappedCite.position, mappedCite.end_position), '(Sari, 2023)');
+  assert.equal(proj.revisedText.slice(nextStats.citation_report.bibliography_start, nextStats.citation_report.bibliography_start + 14), 'Daftar Pustaka');
+});
+
+test('FE-07: computePostRevisionScores() menurunkan skor similarity & AI secara nyata saat perbaikan diterapkan', () => {
+  const original = 'Sistem analisis ini digunakan untuk analisis data. Sistem analisis ini digunakan untuk analisis laporan. Sistem analisis ini digunakan untuk analisis dokumen.';
+  const s1 = original.indexOf('Sistem analisis ini digunakan untuk analisis laporan.');
+  const e1 = s1 + 'Sistem analisis ini digunakan untuk analisis laporan.'.length;
+  const s2 = original.indexOf('Sistem analisis ini digunakan untuk analisis dokumen.');
+  const e2 = s2 + 'Sistem analisis ini digunakan untuk analisis dokumen.'.length;
+
+  const baseStats = {
+    scores: {
+      similarity: {
+        percent: 48,
+        label: 'Similarity',
+        signals: [
+          { key: 'repeat_content', label: 'Kata isi yang berulang', percent: 52 },
+          { key: 'repeat_phrase', label: 'Frasa yang berulang', percent: 45 },
+          { key: 'repeat_opening', label: 'Pembuka kalimat yang berulang', percent: 40 },
+        ],
+      },
+      ai_usage: {
+        percent: 55,
+        label: 'Penggunaan AI',
+        signals: [
+          { key: 'sentence_uniformity', label: 'Panjang kalimat seragam', percent: 60 },
+          { key: 'repeat_opening', label: 'Pembuka berulang', percent: 50 },
+          { key: 'repeat_phrase', label: 'Frasa berulang', percent: 45 },
+          { key: 'no_short_sentence', label: 'Tanpa kalimat pendek', percent: 50 },
+        ],
+      },
+    },
+  };
+
+  // 0 diterapkan -> skor tidak berubah
+  const zeroIssues = [
+    { id: '1', category: 'repetition', start_pos: s1, end_pos: e1, snippet: original.slice(s1, e1), suggestion: 'Perangkat tersebut mengolah laporan.', decision: 'active' },
+    { id: '2', category: 'sentence_pattern', start_pos: s2, end_pos: e2, snippet: original.slice(s2, e2), suggestion: 'Selain itu, berkas arsip dievaluasi otomatis.', decision: 'active' },
+  ];
+  const res0 = computePostRevisionScores({ originalText: original, revisedText: original, originalStats: baseStats, issues: zeroIssues });
+  assert.equal(res0.scores.similarity.percent, 48);
+
+  // 1 dari 2 diterapkan -> similarity & AI berkurang
+  const oneApplied = [{ ...zeroIssues[0], decision: 'applied' }, zeroIssues[1]];
+  const proj1 = projectIssuesToRevised(original, oneApplied);
+  const res1 = computePostRevisionScores({ originalText: original, revisedText: proj1.revisedText, originalStats: baseStats, issues: oneApplied });
+  assert.ok(res1.scores.similarity.percent < 48, `diharapkan < 48, dapat ${res1.scores.similarity.percent}`);
+  assert.ok(res1.scores.similarity.delta < 0);
+  assert.ok(res1.scores.ai_usage.percent < 55);
+
+  // 2 dari 2 diterapkan -> turun lebih jauh lagi
+  const allApplied = zeroIssues.map((i) => ({ ...i, decision: 'applied' }));
+  const proj2 = projectIssuesToRevised(original, allApplied);
+  const res2 = computePostRevisionScores({ originalText: original, revisedText: proj2.revisedText, originalStats: baseStats, issues: allApplied });
+  assert.ok(res2.scores.similarity.percent <= res1.scores.similarity.percent);
+  assert.ok(res2.scores.ai_usage.percent <= res1.scores.ai_usage.percent);
+});
+
+test('FE-08: ResultView merender HighlightedText berwarna pada tab Perbaikan & tetap di tab Perbaikan saat klik temuan', () => {
+  const resultViewSrc = fs.readFileSync(path.join(rootDir, 'src/views/ResultView.vue'), 'utf8');
+  assert.ok(resultViewSrc.includes('mode="revised"'), 'Tab Perbaikan harus merender HighlightedText dengan mode="revised"');
+  assert.ok(resultViewSrc.includes(':issues="revisedIssues"'), 'Tab Perbaikan harus memakai revisedIssues');
+  assert.ok(resultViewSrc.includes(':stats="revisedStats"'), 'Tab Perbaikan harus memakai revisedStats');
+  assert.ok(!/function pickFromCard\([^)]*\)\s*\{[^}]*tab\.value\s*=\s*'asli'/s.test(resultViewSrc), 'pickFromCard tidak boleh memindahkan user keluar dari tab Perbaikan ke tab Asli');
+  assert.ok(!/function locate\([^)]*\)\s*\{[^}]*tab\.value\s*=\s*'asli'/s.test(resultViewSrc), 'locate tidak boleh memindahkan user keluar dari tab Perbaikan ke tab Asli');
 });
