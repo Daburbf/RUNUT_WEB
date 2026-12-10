@@ -50,7 +50,7 @@ const FE_BIB_LINE_RE = /^(?:\s*)(?:(?:#{1,4}\s*)?(?:(?:bab|chapter)\s+[ivxlcdm0-
 
 function checkIndonesianFocusLocal(rawText) {
   const src = String(rawText || '')
-  if (!src.trim()) return { allowed: true, isPartialEnglish: false, reason: '' }
+  if (!src.trim()) return { allowed: true, isPartialEnglish: false, skippedEnglishParagraphs: 0, reason: '' }
   const lines = src.split('\n')
   let bibOffset = -1
   let offset = 0
@@ -65,37 +65,100 @@ function checkIndonesianFocusLocal(rawText) {
     .replace(/https?:\/\/\S+|www\.\S+|\b10\.\d{4,9}\/\S+/gi, ' ')
   const allLetters = body.match(/\p{L}/gu) || []
   const nonLatin = body.match(/[\p{Script=Arabic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Devanagari}\p{Script=Thai}\p{Script=Greek}]/gu) || []
-  const tokens = body.toLowerCase().match(/[\p{L}]+/gu) || []
-  let idCount = 0
-  let enFunc = 0
-  for (const tok of tokens) {
-    if (FE_ID_WORDS.has(tok) || (tok.length >= 6 && /(?:kan|nya)$/.test(tok) && /^(?:mem|men|meng|meny|ber|ter|di|ke|pe)/.test(tok))) {
-      idCount += 1
-    } else if (FE_EN_FUNC_WORDS.has(tok)) {
-      enFunc += 1
+
+  const scoreWordList = (list) => {
+    let idC = 0
+    let enF = 0
+    for (const tok of list) {
+      if (FE_ID_WORDS.has(tok) || (tok.length >= 6 && /(?:kan|nya)$/.test(tok) && /^(?:mem|men|meng|meny|ber|ter|di|ke|pe)/.test(tok))) {
+        idC += 1
+      } else if (FE_EN_FUNC_WORDS.has(tok)) {
+        enF += 1
+      }
     }
+    return { idC, enF }
   }
+
+  const tokens = body.toLowerCase().match(/[\p{L}]+/gu) || []
+  const { idC: idCount, enF: enFunc } = scoreWordList(tokens)
   if (allLetters.length >= 60 && nonLatin.length / allLetters.length >= 0.7 && idCount < 4) {
     return {
       allowed: false,
       isPartialEnglish: false,
+      skippedEnglishParagraphs: 0,
       reason: 'Dokumen ini terdeteksi bukan berbahasa Indonesia. RUNUT difokuskan untuk tulisan berbahasa Indonesia; sebagian istilah atau kutipan asing tetap diperbolehkan.',
     }
   }
+
+  const rawSentences = body
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => (s.match(/[\p{L}]+/gu) || []).length >= 4)
+
+  let idSent = 0
+  let enSent = 0
+  let mixSent = 0
+  let idSentWords = 0
+  let enSentWords = 0
+  let mixSentWords = 0
+  for (const s of rawSentences) {
+    const sw = s.toLowerCase().match(/[\p{L}]+/gu) || []
+    const sc = scoreWordList(sw)
+    if (sc.idC >= 2 && sc.enF >= 2) {
+      mixSent += 1
+      mixSentWords += sw.length
+    } else if (sc.idC > sc.enF) {
+      idSent += 1
+      idSentWords += sw.length
+    } else if (sc.enF > sc.idC && sc.enF >= 1) {
+      enSent += 1
+      enSentWords += sw.length
+    } else if (sc.idC > 0) {
+      idSent += 1
+      idSentWords += sw.length
+    }
+  }
+
   const total = idCount + enFunc
   const enRatio = total > 0 ? enFunc / total : 0
+  const idRatio = total > 0 ? idCount / total : 0
   const enDensity = tokens.length > 0 ? enFunc / tokens.length : 0
-  const blocked = (enFunc >= 5 && enRatio >= 0.80 && (idCount <= 3 || idCount / Math.max(1, total) <= 0.16))
-    || (enFunc >= 4 && idCount === 0 && enDensity >= 0.12)
-  if (blocked) {
+  const classifiedSent = idSent + enSent + mixSent
+  const idSentShare = classifiedSent > 0 ? (idSent + mixSent) / classifiedSent : (idCount > 0 ? 1 : 0)
+  const classifiedWords = idSentWords + enSentWords + mixSentWords
+  const enWordShare = classifiedWords > 0 ? enSentWords / classifiedWords : enRatio
+
+  const isFullEnglish = (enFunc >= 5 && enRatio >= 0.72 && (idCount <= 3 || (idRatio <= 0.28 && idSentShare < 0.30)))
+    || (enFunc >= 4 && idCount === 0 && enDensity >= 0.10)
+  const isPredominantlyEnglish = enFunc >= 6 && idSentShare < 0.45 && ((enWordShare > 0.55 && enRatio >= 0.45) || enRatio > 0.55)
+
+  if (isFullEnglish || isPredominantlyEnglish) {
+    const pct = Math.round(Math.max(enRatio, enWordShare) * 100)
+    const msg = isFullEnglish && pct >= 80
+      ? `Dokumen ini terdeteksi ditulis penuh dalam bahasa Inggris (~${pct}% bahasa Inggris). RUNUT difokuskan untuk tulisan berbahasa Indonesia (minimal 50% isi naskah berbahasa Indonesia); sebagian teks Inggris (abstrak, istilah teknis, atau kutipan) tetap diperbolehkan.`
+      : `Dokumen ini didominasi bahasa Inggris (~${pct}% bahasa Inggris). RUNUT difokuskan untuk tulisan berbahasa Indonesia (minimal 50% isi naskah berbahasa Indonesia). Abstrak, istilah teknis, atau kutipan bahasa Inggris sebagian tetap diperbolehkan.`
     return {
       allowed: false,
       isPartialEnglish: false,
-      reason: `Dokumen ini terdeteksi ditulis penuh dalam bahasa Inggris (~${Math.round(enRatio * 100)}%). RUNUT difokuskan untuk tulisan berbahasa Indonesia; sebagian teks Inggris (abstrak, istilah teknis, atau kutipan) tetap diperbolehkan.`,
+      skippedEnglishParagraphs: 0,
+      reason: msg,
     }
   }
-  const isPartialEnglish = enFunc >= 5 && enRatio >= 0.12
-  return { allowed: true, isPartialEnglish, reason: '' }
+
+  // Hitung estimasi paragraf bahasa Inggris utuh untuk info pra-analisis
+  let skippedEnglishParagraphs = 0
+  for (const block of body.split(/\n[ \t]*\n+/)) {
+    const bw = block.toLowerCase().match(/[\p{L}]+/gu) || []
+    if (bw.length < 6) continue
+    const bsc = scoreWordList(bw)
+    const bt = bsc.idC + bsc.enF
+    if (bt > 0 && bsc.enF >= 2 && bsc.enF / bt >= 0.78 && bsc.idC <= Math.max(1, Math.floor(bsc.enF / 5))) {
+      skippedEnglishParagraphs += 1
+    }
+  }
+
+  const isPartialEnglish = skippedEnglishParagraphs > 0 || (enFunc >= 5 && enRatio >= 0.12) || (enSent >= 1 && (idSent >= 1 || idCount >= 4))
+  return { allowed: true, isPartialEnglish, skippedEnglishParagraphs, reason: '' }
 }
 
 onMounted(() => {
@@ -126,7 +189,7 @@ const balanceAfter = computed(() => balance.value - tokenCost.value)
 const isInsufficient = computed(() => words.value >= MIN_ANALYSIS_WORDS && tokenCost.value > balance.value)
 const isTooShort = computed(() => words.value > 0 && words.value < MIN_ANALYSIS_WORDS)
 const isTooLarge = computed(() => chars.value > AI_MAX_CHARS)
-const localLanguageCheck = computed(() => (words.value >= MIN_ANALYSIS_WORDS ? checkIndonesianFocusLocal(text.value) : { allowed: true, isPartialEnglish: false, reason: '' }))
+const localLanguageCheck = computed(() => (words.value >= MIN_ANALYSIS_WORDS ? checkIndonesianFocusLocal(text.value) : { allowed: true, isPartialEnglish: false, skippedEnglishParagraphs: 0, reason: '' }))
 const isUnsupportedLanguage = computed(() => {
   if (serverLanguageCheck.value && serverLanguageCheck.value.allowed === false) return true
   return !localLanguageCheck.value.allowed
@@ -136,6 +199,22 @@ const languageWarningText = computed(() => {
     return serverLanguageCheck.value.reason || localLanguageCheck.value.reason
   }
   return localLanguageCheck.value.reason
+})
+const partialEnglishNotice = computed(() => {
+  if (isUnsupportedLanguage.value || words.value < MIN_ANALYSIS_WORDS) return ''
+  if (serverLanguageCheck.value && serverLanguageCheck.value.allowed !== false && serverLanguageCheck.value.is_partial_english) {
+    const n = Number(serverLanguageCheck.value.skipped_english_paragraphs) || 0
+    return n > 0
+      ? `Terdeteksi ${n} paragraf berbahasa Inggris utuh (mis. Abstract/kutipan asing) yang otomatis dilindungi dari suntingan; analisis difokuskan pada Bahasa Indonesia.`
+      : 'Terdeteksi sebagian teks/istilah bahasa Inggris — tetap diperbolehkan dan analisis difokuskan pada Bahasa Indonesia.'
+  }
+  if (localLanguageCheck.value.isPartialEnglish) {
+    const n = localLanguageCheck.value.skippedEnglishParagraphs || 0
+    return n > 0
+      ? `Terdeteksi ${n} paragraf berbahasa Inggris utuh (mis. Abstract/kutipan asing) yang akan otomatis dilindungi dari suntingan; analisis difokuskan pada Bahasa Indonesia.`
+      : 'Terdeteksi sebagian teks/istilah bahasa Inggris — tetap diperbolehkan dan analisis difokuskan pada Bahasa Indonesia.'
+  }
+  return ''
 })
 const running = computed(() => job.status === 'running')
 
@@ -305,7 +384,7 @@ watch(() => text.value, (val) => {
           <span><strong class="text-[#FF3000]">■</strong> Minimal {{ MIN_ANALYSIS_WORDS }} kata</span>
           <span><strong class="text-[#FF3000]">■</strong> Maks {{ AI_MAX_CHARS.toLocaleString('id-ID') }} karakter</span>
           <span><strong class="text-[#FF3000]">■</strong> Berkas .TXT, .DOC, .DOCX, .PDF (Maks 5 MB)</span>
-          <span><strong class="text-[#FF3000]">■</strong> Fokus Bahasa Indonesia (sebagian istilah/abstrak Inggris diperbolehkan)</span>
+          <span><strong class="text-[#FF3000]">■</strong> Fokus Bahasa Indonesia (min. 50% isi naskah; abstrak/istilah Inggris tetap diperbolehkan)</span>
           <span><strong class="text-[#FF3000]">■</strong> Saldo dipotong hanya saat analisis dimulai</span>
           <span><strong class="text-[#FF3000]">■</strong> Unduh dokumen revisi: 1 token (dipotong saat tersimpan)</span>
         </div>
@@ -425,11 +504,19 @@ watch(() => text.value, (val) => {
         </div>
       </div>
 
-      <!-- Peringatan Bahasa Tidak Didukung (Full Bahasa Inggris) -->
+      <!-- Peringatan Bahasa Tidak Didukung (Dominan/Full Bahasa Inggris) -->
       <div v-if="isUnsupportedLanguage" class="flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#FF3000] bg-[#FFF6F3] px-4 py-3 sm:px-6" role="alert">
         <p class="text-xs font-bold leading-relaxed text-black">
           <i class="fa-solid fa-language mr-1.5 text-[#FF3000]"></i>
           {{ languageWarningText }}
+        </p>
+      </div>
+
+      <!-- Info Non-Blokir: Sebagian Bahasa Inggris Diperbolehkan & Paragraf Inggris Utuh Dilindungi -->
+      <div v-else-if="partialEnglishNotice" class="flex flex-wrap items-center justify-between gap-3 border-t border-black/15 bg-[#F8F8F8] px-4 py-2.5 sm:px-6" role="status">
+        <p class="text-xs leading-relaxed text-black/75">
+          <i class="fa-solid fa-shield-halved mr-1.5 text-[#FF3000]"></i>
+          {{ partialEnglishNotice }}
         </p>
       </div>
 

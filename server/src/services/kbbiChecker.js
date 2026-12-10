@@ -329,9 +329,19 @@ function isInsideUrlOrEmail(line, offsetInLine) {
   return /https?:\/\/|www\.|@/i.test(token);
 }
 
+function isOverlappingExcludedRanges(ranges, start, end) {
+  if (!Array.isArray(ranges) || ranges.length === 0) return false;
+  return ranges.some((r) => {
+    const rs = Array.isArray(r) ? r[0] : r?.start;
+    const re = Array.isArray(r) ? r[1] : r?.end;
+    return Number.isInteger(rs) && Number.isInteger(re) && start < re && end > rs;
+  });
+}
+
 export function checkKbbiSpelling(text, {
   language = 'id',
   bibliographyStart = -1,
+  excludedRanges = [],
   maxIssues = 60,
 } = {}) {
   if (language !== 'id') return [];
@@ -356,6 +366,7 @@ export function checkKbbiSpelling(text, {
           const absEnd = absStart + raw.length;
           if (isInsideUrlOrEmail(line, pm.index)) continue;
           if (isInsideQuotedRanges(quotedRanges, absStart, absEnd)) continue;
+          if (isOverlappingExcludedRanges(excludedRanges, absStart, absEnd)) continue;
           if (overlapsExisting(absStart, absEnd)) continue;
 
           const replaced = rule.replacement.includes('$1') && pm[1]
@@ -393,6 +404,7 @@ export function checkKbbiSpelling(text, {
           const absEnd = absStart + raw.length;
           if (isInsideUrlOrEmail(line, m.index)) continue;
           if (isInsideQuotedRanges(quotedRanges, absStart, absEnd)) continue;
+          if (isOverlappingExcludedRanges(excludedRanges, absStart, absEnd)) continue;
           if (overlapsExisting(absStart, absEnd)) continue;
 
           const suggestion = matchCase(raw, standard);

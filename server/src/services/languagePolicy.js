@@ -1,9 +1,10 @@
-// Indonesian-Focus Document Language Policy & Analyzer.
+// Indonesian-Focus Document Language Policy & Analyzer (3-Zone + Segment-Aware).
 // RUNUT focuses on Indonesian writing analysis:
 // - Pure Indonesian documents -> ALLOWED
-// - Indonesian documents with partial English (e.g., English abstract, technical terms,
-//   direct quotations, or English bibliography entries) -> ALLOWED
-// - Full or overwhelmingly English (or non-Indonesian) documents -> REJECTED before token deduction.
+// - Indonesian documents with partial English up to ~50:50 bilingual (e.g., English Abstract + Indonesian Abstrak,
+//   technical terms, direct quotations, or English bibliography entries) -> ALLOWED, with full-English paragraphs
+//   automatically detected and protected from AI/KBBI rewrites.
+// - Predominantly English (>55% English / <45% Indonesian) or full English/non-Latin documents -> REJECTED before token deduction.
 
 const WORD_RE = /[\p{L}]+(?:['’-][\p{L}]+)*/gu;
 const URL_EMAIL_DOI_RE = /(?:https?:\/\/\S+|www\.\S+|\b10\.\d{4,9}\/\S+|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|`[^`]+`)/gi;
@@ -149,6 +150,132 @@ function scoreTokens(tokens) {
   return { idCount, enFuncCount, enProseCount, enCount: enFuncCount + enProseCount };
 }
 
+function isEnglishSegment(segment) {
+  const cleaned = String(segment || '').replace(URL_EMAIL_DOI_RE, ' ');
+  const tokens = cleaned.match(WORD_RE) || [];
+  if (tokens.length < 6) return null;
+  const sc = scoreTokens(tokens);
+  const totalMarkers = sc.idCount + sc.enCount;
+  if (totalMarkers === 0) return null;
+  const enRatio = sc.enCount / totalMarkers;
+  const maxAllowedId = Math.max(1, Math.floor(sc.enCount / 6));
+  const qualifies = (
+    (sc.enFuncCount >= 2 || (sc.enFuncCount >= 1 && sc.enCount >= 3))
+    && sc.enCount >= 3
+    && enRatio >= 0.78
+    && sc.idCount <= maxAllowedId
+  );
+  if (!qualifies) return null;
+  return {
+    word_count: tokens.length,
+    en_ratio: Math.round(enRatio * 1000) / 1000,
+  };
+}
+
+// Identify standalone full-English paragraphs/blocks (e.g. "Abstract", long foreign paragraphs)
+// inside a mixed Indonesian document so AI and KBBI edits skip them automatically while
+// keeping intra-sentence Indonesian code-mixing unprotected for formality checks.
+export function findEnglishParagraphRanges(text, { bibliographyStart = -1 } = {}) {
+  const source = String(text || '');
+  const bibStart = bibliographyStart > 0 ? bibliographyStart : findApproximateBibStart(source);
+  const body = bibStart > 0 ? source.slice(0, bibStart) : source;
+  const ranges = [];
+
+  const lines = body.split('\n');
+  const lineEntries = [];
+  let offset = 0;
+  for (const rawLine of lines) {
+    lineEntries.push({
+      text: rawLine,
+      trimmed: rawLine.trim(),
+      start: offset,
+      end: offset + rawLine.length,
+    });
+    offset += rawLine.length + 1;
+  }
+
+  // Group contiguous non-empty lines into blocks separated by blank lines
+  const blocks = [];
+  let currentBlock = [];
+  for (const entry of lineEntries) {
+    if (!entry.trimmed) {
+      if (currentBlock.length > 0) {
+        blocks.push(currentBlock);
+        currentBlock = [];
+      }
+    } else {
+      currentBlock.push(entry);
+    }
+  }
+  if (currentBlock.length > 0) blocks.push(currentBlock);
+
+  for (const block of blocks) {
+    const blockStart = block[0].start;
+    const blockEnd = block[block.length - 1].end;
+    const blockText = body.slice(blockStart, blockEnd);
+    const wholeMatch = isEnglishSegment(blockText);
+    if (wholeMatch) {
+      ranges.push({
+        start: blockStart,
+        end: blockEnd,
+        word_count: wholeMatch.word_count,
+        preview: blockText.replace(/\s+/g, ' ').trim().slice(0, 120),
+      });
+      continue;
+    }
+
+    // For multi-line blocks without blank lines (e.g. DOCX paragraphs separated by single '\n'),
+    // scan line-by-line and merge consecutive English lines into a single protected span.
+    if (block.length > 1) {
+      let runStart = -1;
+      let runEnd = -1;
+      let runWords = 0;
+      let prevEndedSentence = true;
+
+      const flushRun = () => {
+        if (runStart >= 0 && runEnd > runStart) {
+          const snippet = body.slice(runStart, runEnd);
+          ranges.push({
+            start: runStart,
+            end: runEnd,
+            word_count: runWords,
+            preview: snippet.replace(/\s+/g, ' ').trim().slice(0, 120),
+          });
+        }
+        runStart = -1;
+        runEnd = -1;
+        runWords = 0;
+        prevEndedSentence = true;
+      };
+
+      for (const entry of block) {
+        const lineMatch = isEnglishSegment(entry.text);
+        if (lineMatch) {
+          if (runStart < 0) runStart = entry.start;
+          runEnd = entry.end;
+          runWords += lineMatch.word_count;
+          prevEndedSentence = /[.!?]["”’)]*$/.test(entry.trimmed);
+        } else if (runStart >= 0 && !prevEndedSentence) {
+          const tokens = entry.text.replace(URL_EMAIL_DOI_RE, ' ').match(WORD_RE) || [];
+          const sc = scoreTokens(tokens);
+          if (tokens.length > 0 && tokens.length < 6 && sc.idCount === 0) {
+            runEnd = entry.end;
+            runWords += tokens.length;
+            prevEndedSentence = /[.!?]["”’)]*$/.test(entry.trimmed);
+          } else {
+            flushRun();
+          }
+        } else {
+          flushRun();
+        }
+      }
+      flushRun();
+    }
+  }
+
+  return ranges;
+}
+
 export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
   const source = String(text || '');
   const bibStart = bibliographyStart > 0 ? bibliographyStart : findApproximateBibStart(source);
@@ -168,7 +295,7 @@ export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
   const nonLatinLetters = cleaned.match(/[\p{Script=Arabic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Devanagari}\p{Script=Thai}\p{Script=Greek}]/gu) || [];
   const nonLatinRatio = letters.length > 0 ? nonLatinLetters.length / letters.length : 0;
 
-  // Sentence-level language distribution
+  // Sentence-level & word-weighted language distribution
   const rawSentences = cleaned
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.trim())
@@ -178,6 +305,9 @@ export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
   let enSentences = 0;
   let mixedSentences = 0;
   let neutralSentences = 0;
+  let idSentenceWords = 0;
+  let enSentenceWords = 0;
+  let mixedSentenceWords = 0;
 
   for (const sent of rawSentences) {
     const sTokens = sent.match(WORD_RE) || [];
@@ -186,12 +316,16 @@ export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
       neutralSentences += 1;
     } else if (sc.idCount >= 2 && sc.enFuncCount >= 2) {
       mixedSentences += 1;
+      mixedSentenceWords += sTokens.length;
     } else if (sc.idCount > sc.enCount) {
       idSentences += 1;
+      idSentenceWords += sTokens.length;
     } else if (sc.enCount > sc.idCount && (sc.enFuncCount >= 1 || sc.enCount >= 2)) {
       enSentences += 1;
+      enSentenceWords += sTokens.length;
     } else if (sc.idCount > 0) {
       idSentences += 1;
+      idSentenceWords += sTokens.length;
     } else {
       neutralSentences += 1;
     }
@@ -201,17 +335,25 @@ export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
   const idSentenceShare = classifiedSentences > 0
     ? (idSentences + mixedSentences) / classifiedSentences
     : (idCount > 0 ? 1 : 0);
+  const classifiedWords = idSentenceWords + enSentenceWords + mixedSentenceWords;
+  const enWordShare = classifiedWords > 0
+    ? enSentenceWords / classifiedWords
+    : enRatio;
+  const idWordShare = classifiedWords > 0
+    ? (idSentenceWords + mixedSentenceWords) / classifiedWords
+    : idRatio;
+  const englishParagraphRanges = findEnglishParagraphRanges(source, { bibliographyStart: bibStart });
 
   let primaryLanguage = 'id';
   if (nonLatinRatio >= 0.7 && letters.length >= 60 && idCount < 4) {
     primaryLanguage = 'other';
   } else if (totalMarkers === 0) {
     primaryLanguage = 'id';
-  } else if (enRatio >= 0.80 && (idCount <= 3 || (idRatio <= 0.16 && idSentenceShare < 0.15))) {
+  } else if (enRatio >= 0.72 && (idCount <= 3 || (idRatio <= 0.28 && idSentenceShare < 0.30))) {
     primaryLanguage = 'en';
-  } else if (enCount > idCount * 1.4 && idSentenceShare < 0.25) {
+  } else if (enCount > idCount * 1.3 && idSentenceShare < 0.45 && enWordShare > 0.55) {
     primaryLanguage = 'en';
-  } else if (idCount >= 3 && enCount >= 5 && enRatio >= 0.12) {
+  } else if ((idCount >= 3 && enCount >= 5 && enRatio >= 0.12) || englishParagraphRanges.length > 0) {
     primaryLanguage = 'mixed';
   } else {
     primaryLanguage = 'id';
@@ -226,6 +368,8 @@ export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
     english_prose_words: enProseCount,
     indonesian_ratio: Math.round(idRatio * 1000) / 1000,
     english_ratio: Math.round(enRatio * 1000) / 1000,
+    indonesian_word_share: Math.round(idWordShare * 1000) / 1000,
+    english_word_share: Math.round(enWordShare * 1000) / 1000,
     english_function_density: Math.round(enFuncDensity * 1000) / 1000,
     non_latin_ratio: Math.round(nonLatinRatio * 1000) / 1000,
     indonesian_sentences: idSentences,
@@ -234,6 +378,8 @@ export function analyzeDocumentLanguage(text, { bibliographyStart = -1 } = {}) {
     neutral_sentences: neutralSentences,
     total_sentences: rawSentences.length,
     indonesian_sentence_share: Math.round(idSentenceShare * 1000) / 1000,
+    english_paragraph_ranges: englishParagraphRanges,
+    skipped_english_paragraphs: englishParagraphRanges.length,
   };
 }
 
@@ -251,28 +397,44 @@ export function evaluateDocumentLanguagePolicy(text, { bibliographyStart = -1 } 
     };
   }
 
-  // 2. Block full or overwhelmingly English documents (while allowing partial English!)
+  // 2. Block full or predominantly English documents (>55% English & <45% Indonesian),
+  //    while allowing balanced 50:50 bilingual (e.g. Abstrak + Abstract) and Indonesian with partial English.
   const isFullEnglish = (
-    (stats.english_function_words >= 5 && stats.english_markers >= 8 && stats.english_ratio >= 0.80
-      && (stats.indonesian_markers <= 3 || (stats.indonesian_ratio <= 0.16 && stats.indonesian_sentence_share < 0.15)))
-    || (stats.english_function_words >= 4 && stats.english_markers >= 6 && stats.indonesian_markers === 0 && stats.english_function_density >= 0.12)
+    (stats.english_function_words >= 5 && stats.english_markers >= 8 && stats.english_ratio >= 0.72
+      && (stats.indonesian_markers <= 3 || (stats.indonesian_ratio <= 0.28 && stats.indonesian_sentence_share < 0.30)))
+    || (stats.english_function_words >= 4 && stats.english_markers >= 6 && stats.indonesian_markers === 0 && stats.english_function_density >= 0.10)
   );
 
-  if (isFullEnglish) {
-    const enPct = Math.round(stats.english_ratio * 100);
+  const isPredominantlyEnglish = (
+    stats.english_function_words >= 6
+    && stats.english_markers >= 10
+    && stats.indonesian_sentence_share < 0.45
+    && (
+      (stats.english_word_share > 0.55 && stats.english_ratio >= 0.45)
+      || stats.english_ratio > 0.55
+    )
+  );
+
+  if (isFullEnglish || isPredominantlyEnglish) {
+    const enPct = Math.round(Math.max(stats.english_ratio, stats.english_word_share) * 100);
+    const reason = isFullEnglish && enPct >= 80
+      ? `Dokumen ini terdeteksi ditulis penuh dalam bahasa Inggris (~${enPct}% bahasa Inggris). RUNUT difokuskan khusus untuk analisis tulisan berbahasa Indonesia (minimal setengah isi naskah berbahasa Indonesia). Penggunaan sebagian teks bahasa Inggris (seperti abstrak, istilah teknis, atau kutipan) tetap diperbolehkan.`
+      : `Dokumen ini didominasi bahasa Inggris (~${enPct}% bahasa Inggris). RUNUT difokuskan untuk analisis tulisan berbahasa Indonesia (minimal 50% isi naskah berbahasa Indonesia). Abstrak, istilah teknis, atau kutipan bahasa Inggris sebagian tetap diperbolehkan.`;
     return {
       ...stats,
       primary_language: 'en',
       allowed: false,
       is_partial_english: false,
       code: 'UNSUPPORTED_LANGUAGE',
-      reason: `Dokumen ini terdeteksi ditulis penuh dalam bahasa Inggris (~${enPct}% bahasa Inggris). RUNUT difokuskan khusus untuk analisis tulisan berbahasa Indonesia. Penggunaan sebagian teks bahasa Inggris (seperti abstrak, istilah teknis, atau kutipan) masih diperbolehkan selama isi utama naskah berbahasa Indonesia.`,
+      reason,
     };
   }
 
-  // 3. Partial English mixed with Indonesian is explicitly ALLOWED!
+  // 3. Partial English mixed with Indonesian (including 50:50 bilingual Abstrak + Abstract) is ALLOWED,
+  //    and standalone full-English paragraphs are automatically protected from Indonesian rewrites.
   const isPartialEnglish = (
-    (stats.english_markers >= 5 && stats.english_ratio >= 0.10)
+    stats.english_paragraph_ranges.length > 0
+    || (stats.english_markers >= 5 && stats.english_ratio >= 0.10)
     || (stats.english_sentences >= 1 && (stats.indonesian_sentences >= 1 || stats.indonesian_markers >= 4))
   );
 
@@ -283,7 +445,9 @@ export function evaluateDocumentLanguagePolicy(text, { bibliographyStart = -1 } 
     is_partial_english: isPartialEnglish,
     code: null,
     reason: isPartialEnglish
-      ? 'Terdeteksi sebagian teks/istilah bahasa Inggris dalam naskah berbahasa Indonesia — tetap diperbolehkan dan difokuskan pada analisis bahasa Indonesia.'
+      ? (stats.english_paragraph_ranges.length > 0
+          ? `Terdeteksi ${stats.english_paragraph_ranges.length} paragraf berbahasa Inggris utuh (seperti Abstract/kutipan asing) yang otomatis dilindungi; analisis difokuskan pada Bahasa Indonesia.`
+          : 'Terdeteksi sebagian teks/istilah bahasa Inggris dalam naskah berbahasa Indonesia — tetap diperbolehkan dan difokuskan pada analisis bahasa Indonesia.')
       : null,
   };
 }

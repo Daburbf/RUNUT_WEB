@@ -3,7 +3,7 @@ import { buildHumanizeRules } from './humanizeText.js';
 import { buildSemanticPreservationRules } from './semanticPreservation.js';
 import { buildIndonesianEydSkillRules } from './indonesianEydSkill.js';
 import { buildProfileRules } from './profiles/index.js';
-import { analyzeDocumentLanguage, evaluateDocumentLanguagePolicy } from '../languagePolicy.js';
+import { analyzeDocumentLanguage, evaluateDocumentLanguagePolicy, findEnglishParagraphRanges } from '../languagePolicy.js';
 import {
   WRITING_PROFILES,
   VALID_PROFILE_IDS,
@@ -18,6 +18,7 @@ export {
   getProfileMeta,
   analyzeDocumentLanguage,
   evaluateDocumentLanguagePolicy,
+  findEnglishParagraphRanges,
 };
 
 export function detectDocumentLanguage(text) {

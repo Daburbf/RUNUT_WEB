@@ -365,6 +365,7 @@ const scoresList = computed(() => ['similarity', 'ai_usage']
 const similarityReport = computed(() => stats.value.similarity_report || null)
 const citationReport = computed(() => stats.value.citation_report || null)
 const ocrReport = computed(() => stats.value.ocr_report || null)
+const languagePolicy = computed(() => stats.value.language_policy || null)
 
 const figures = computed(() => {
   const isAfter = summaryMode.value === 'after' && appliedIssues.value.length > 0
@@ -960,6 +961,17 @@ async function copyRevised() {
                 <dd class="mt-1 text-lg font-black tabular-nums">{{ f.value }}</dd>
               </div>
             </dl>
+
+            <div
+              v-if="(languagePolicy?.skipped_english_paragraphs || 0) > 0"
+              class="mt-4 flex items-start gap-2.5 border border-black/25 bg-[#F8F8F8] px-4 py-3 text-xs text-black/80"
+            >
+              <i class="fa-solid fa-shield-halved mt-0.5 text-[#FF3000]"></i>
+              <p class="leading-relaxed">
+                <strong class="font-mono uppercase tracking-wider text-black">Proteksi Paragraf Inggris:</strong>
+                {{ languagePolicy.skipped_english_paragraphs }} paragraf berbahasa Inggris utuh (seperti Abstract atau kutipan asing) otomatis dilindungi &amp; dilewati dari suntingan agar analisis tetap berfokus pada Bahasa Indonesia.
+              </p>
+            </div>
 
             <div class="mt-4 grid gap-4 sm:grid-cols-2">
               <div v-for="m in scoresList" :key="m.key" class="border-2 border-black p-4">

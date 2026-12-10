@@ -73,6 +73,78 @@ test('Language policy: rejects full-English documents while allowing pure Indone
 
   const techCheck = evaluateDocumentLanguagePolicy(idWithEnglishTermsAndBib);
   assert.equal(techCheck.allowed, true, 'Indonesian document with English tech terms and English bibliography MUST be allowed');
+
+  // 40% ID / 60%+ EN predominantly English document MUST be rejected
+  const fortySixtyPredominantlyEn = [
+    'Penelitian ini bertujuan membahas sistem evaluasi tulisan secara singkat.',
+    'However, the primary empirical investigation in this paper is conducted entirely in English across several distributed university benchmarks.',
+    'Furthermore, the experimental methodology demonstrates that automated pipelines consistently outperform manual baselines when processing large collections of manuscripts.',
+    'In addition, the quantitative results indicate that latency decreases significantly while precision remains stable under heavy institutional workloads.',
+    'Therefore, our architecture provides a scalable foundation for modern educational technology platforms around the world.',
+  ].join('\n\n');
+  const fortySixtyCheck = evaluateDocumentLanguagePolicy(fortySixtyPredominantlyEn);
+  assert.equal(fortySixtyCheck.allowed, false, 'Predominantly English (40/60 or lower ID share) MUST be rejected');
+
+  // 50:50 bilingual (1 Indonesian Abstrak + 1 English Abstract) MUST be allowed AND detect the English paragraph for protection
+  const fiftyFiftyBilingual = [
+    'ABSTRACT\nThis study examines the effectiveness of digital literacy training among undergraduate students using a quantitative survey across three public universities in Indonesia.',
+    'ABSTRAK\nPenelitian ini mengkaji efektivitas pelatihan literasi digital pada mahasiswa sarjana menggunakan survei kuantitatif di tiga perguruan tinggi negeri di Indonesia.',
+  ].join('\n\n');
+  const fiftyFiftyCheck = evaluateDocumentLanguagePolicy(fiftyFiftyBilingual);
+  assert.equal(fiftyFiftyCheck.allowed, true, 'Balanced 50:50 bilingual Abstrak + Abstract MUST be allowed');
+  assert.equal(fiftyFiftyCheck.is_partial_english, true);
+  assert.ok(Array.isArray(fiftyFiftyCheck.english_paragraph_ranges) && fiftyFiftyCheck.english_paragraph_ranges.length === 1,
+    `Expected exactly 1 protected English paragraph range, got ${JSON.stringify(fiftyFiftyCheck.english_paragraph_ranges)}`);
+
+  // Tight exact 40% ID / 60% EN (2 Indonesian sentences + 3 English sentences) MUST also be rejected
+  const exactFortySixty = [
+    'Penelitian ini mengkaji penerapan sistem evaluasi dokumen pada lingkungan perguruan tinggi di Indonesia secara bertahap.',
+    'Hasil pengujian awal menunjukkan bahwa mahasiswa memerlukan panduan penulisan ilmiah yang jelas dan terstruktur.',
+    'However, the main experimental analysis in this manuscript is written in English to evaluate cross-institutional writing benchmarks across several public universities.',
+    'Furthermore, the automated evaluation pipeline consistently improves editorial accuracy and reduces manual review latency under realistic workloads.',
+    'Therefore, our empirical findings demonstrate strong scalability and reliable citation precision compared with baseline approaches.',
+  ].join('\n\n');
+  const exactFortySixtyCheck = evaluateDocumentLanguagePolicy(exactFortySixty);
+  assert.equal(exactFortySixtyCheck.allowed, false, `Exact 40% ID / 60% EN must be rejected, got ${JSON.stringify(exactFortySixtyCheck)}`);
+
+  // 60% ID / 40% EN (3 Indonesian sentences + 2 English sentences) MUST be allowed
+  const sixtyForty = [
+    'Penelitian ini mengkaji penerapan sistem evaluasi dokumen pada lingkungan perguruan tinggi di Indonesia secara bertahap.',
+    'Hasil pengujian awal menunjukkan bahwa mahasiswa memerlukan panduan penulisan ilmiah yang jelas dan terstruktur.',
+    'Selain itu, evaluasi daftar pustaka membantu memastikan setiap sitasi memiliki rujukan yang lengkap dan akurat.',
+    'This study also provides an English abstract describing the experimental methodology across public universities.',
+    'The empirical findings demonstrate consistent improvements in editorial precision compared with baseline tools.',
+  ].join('\n\n');
+  const sixtyFortyCheck = evaluateDocumentLanguagePolicy(sixtyForty);
+  assert.equal(sixtyFortyCheck.allowed, true, `60% ID / 40% EN must be allowed, got ${JSON.stringify(sixtyFortyCheck)}`);
+  assert.equal(sixtyFortyCheck.is_partial_english, true);
+
+  // DOCX single-newline bilingual block: protects English paragraph containing "survey" from KBBI ("survei") while checking Indonesian Abstrak!
+  const { checkKbbiSpelling } = await import('../src/services/kbbiChecker.js');
+  const docxSingleLineBilingual = [
+    'ABSTRACT',
+    'This quantitative survey evaluates digital literacy outcomes among undergraduate students across public universities in Indonesia.',
+    'ABSTRAK',
+    'Penelitian ini menyajikan hasil analisa dan survey literasi digital mahasiswa di perguruan tinggi negeri Indonesia.',
+  ].join('\n');
+  const docxBilingualCheck = evaluateDocumentLanguagePolicy(docxSingleLineBilingual);
+  assert.equal(docxBilingualCheck.allowed, true);
+  assert.equal(docxBilingualCheck.english_paragraph_ranges.length, 1, 'Must protect the single-newline English paragraph in DOCX');
+  const kbbiWithProtected = checkKbbiSpelling(docxSingleLineBilingual, {
+    language: 'id',
+    excludedRanges: docxBilingualCheck.english_paragraph_ranges,
+  });
+  const enRange = docxBilingualCheck.english_paragraph_ranges[0];
+  assert.ok(!kbbiWithProtected.some((h) => h.start_pos >= enRange.start && h.end_pos <= enRange.end),
+    'KBBI must NOT flag "survey" inside protected English Abstract paragraph');
+  assert.ok(kbbiWithProtected.some((h) => h.snippet === 'analisa'), 'KBBI must still flag "analisa" in Indonesian Abstrak');
+  assert.ok(kbbiWithProtected.some((h) => h.snippet === 'survey' && h.start_pos > enRange.end), 'KBBI must still flag "survey" in Indonesian Abstrak');
+
+  // Intra-sentence informal code-mixing must NOT be protected as an English paragraph (so it can be flagged!)
+  const codeMixedIndonesian = 'Penelitian ini basically dipakai untuk improve hasil belajar mahasiswa secara cepat dan efektif di lingkungan kampus modern.';
+  const codeMixCheck = evaluateDocumentLanguagePolicy(codeMixedIndonesian);
+  assert.equal(codeMixCheck.allowed, true);
+  assert.equal(codeMixCheck.english_paragraph_ranges.length, 0, 'Indonesian sentence with informal code-mixing must NOT be skipped as an English paragraph');
 });
 
 test('API /api/analysis & /api/analysis/estimate: blocks full-English submission BEFORE deducting tokens and allows partial English', async () => {
@@ -82,8 +154,21 @@ test('API /api/analysis & /api/analysis/estimate: blocks full-English submission
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
+      const parsed = JSON.parse(body || '{}');
+      const userMsg = parsed?.messages?.find((m) => m.role === 'user')?.content || '';
+      const chunk = userMsg.includes('<<<\n') ? userMsg.split('<<<\n')[1].split('\n>>>')[0] : '';
+      const issues = [];
+      const enTarget = 'This study evaluates information system usability in higher education.';
+      if (chunk.includes(enTarget)) {
+        issues.push({
+          type: 'formality',
+          text: enTarget,
+          explanation: 'Test issue inside English abstract that should be auto-protected.',
+          suggestion: 'Studi ini mengevaluasi kegunaan sistem informasi.',
+        });
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ choices: [{ message: { content: '{"issues":[]}' } }] }));
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ issues }) } }] }));
     });
   });
   await new Promise((resolve) => stub.listen(0, '127.0.0.1', resolve));
@@ -124,14 +209,20 @@ test('API /api/analysis & /api/analysis/estimate: blocks full-English submission
     const balRes = await request(app).get('/api/tokens').set(auth);
     assert.equal(balRes.body.balance, 5, 'Token balance must NOT be deducted when full-English document is rejected');
 
-    // Mixed Indonesian + partial English abstract MUST succeed (201)
-    const mixedText = 'Abstract: This study evaluates information system usability in higher education. Abstrak: Penelitian ini mengevaluasi kegunaan sistem informasi akademik pada perguruan tinggi di Indonesia dengan melibatkan mahasiswa aktif sebagai responden utama dalam pengujian lapangan.';
+    // Mixed Indonesian + partial English abstract MUST succeed (201) AND protect the full-English paragraph from AI edits
+    const mixedText = [
+      'Abstract\nThis study evaluates information system usability in higher education across public universities.',
+      'Abstrak\nPenelitian ini mengevaluasi analisa kegunaan sistem informasi akademik pada perguruan tinggi di Indonesia dengan melibatkan mahasiswa aktif sebagai responden utama dalam pengujian lapangan.',
+    ].join('\n\n');
     const mixRes = await request(app)
       .post('/api/analysis')
       .set(auth)
       .send({ text: mixedText, title: 'Naskah Campuran ID-EN', ai_consent: true });
     assert.equal(mixRes.status, 201, JSON.stringify(mixRes.body));
     assert.equal(mixRes.body.analysis.stats.document_language, 'id');
+    assert.equal(mixRes.body.analysis.stats.language_policy?.skipped_english_paragraphs, 1, 'Must report 1 protected English paragraph');
+    assert.ok(!mixRes.body.issues.some((i) => i.snippet.includes('This study evaluates')), 'AI edit inside full-English paragraph must be skipped/protected');
+    assert.ok(mixRes.body.issues.some((i) => i.snippet.toLowerCase() === 'analisa'), 'Indonesian KBBI issue in Abstrak must still be flagged');
   } finally {
     stub.closeAllConnections?.();
     await new Promise((resolve) => stub.close(resolve));

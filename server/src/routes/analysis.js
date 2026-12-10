@@ -576,6 +576,13 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           if (insideDirectQuote) {
             continue;
           }
+          // Protect standalone full-English paragraphs (e.g., Abstract / foreign blocks) from Indonesian rewrites
+          const insideProtectedEnglishParagraph = (languageCheck.english_paragraph_ranges || []).some(
+            (r) => start < r.end && end > r.start,
+          );
+          if (insideProtectedEnglishParagraph) {
+            continue;
+          }
           // Skip structural lines (TOC, headings, subheadings, table/figure captions) unless the issue is a genuine typo/spelling fix
           const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
           const lineEndIdx = text.indexOf('\n', end);
@@ -600,6 +607,7 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       const kbbiIssues = checkKbbiSpelling(text, {
         language: docLanguage,
         bibliographyStart: citationReport.bibliography_found ? citationReport.bibliography_start : -1,
+        excludedRanges: languageCheck.english_paragraph_ranges || [],
       });
       for (const ki of kbbiIssues) {
         const overlapsExisting = all.some((existing) => ki.start_pos < existing.end_pos && ki.end_pos > existing.start_pos);
@@ -665,7 +673,11 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           primary_language: languageCheck.primary_language,
           indonesian_ratio: languageCheck.indonesian_ratio,
           english_ratio: languageCheck.english_ratio,
+          indonesian_word_share: languageCheck.indonesian_word_share,
+          english_word_share: languageCheck.english_word_share,
           is_partial_english: Boolean(languageCheck.is_partial_english),
+          skipped_english_paragraphs: (languageCheck.english_paragraph_ranges || []).length,
+          english_paragraph_ranges: (languageCheck.english_paragraph_ranges || []).slice(0, 30),
         },
         document_type: docType,
         writing_profile: profileInfo.profile,
