@@ -188,6 +188,18 @@ function setDocRenderMode(mode) {
   }
 }
 
+function onTemplateRendered() {
+  nextTick(() => {
+    if (selected.value) {
+      goTo('m-', selected.value, 120)
+    } else if (activeColorGroup.value) {
+      const docRoot = document.getElementById('tulisan-asli')
+      const firstMark = docRoot?.querySelector(`mark[data-hl-group="${activeColorGroup.value}"]`)
+      if (firstMark) scrollWithin(firstMark)
+    }
+  })
+}
+
 // Refs untuk animasi sliding pill pada sub-navbar
 const navContainerRef = ref(null)
 const navBtnMap = new Map()
@@ -255,7 +267,7 @@ watch(() => route.params.id, (id) => {
 
 watch([() => tab.value, () => appliedIssues.value.length], () => {
   if (docRenderMode.value === 'template' && canPreviewTemplate.value) {
-    loadTemplatePreview(true)
+    loadTemplatePreview(false)
   }
 })
 
@@ -416,6 +428,11 @@ function goTo(prefix, id, retryMs = 0) {
 }
 
 function focusColorGroup(groupKey) {
+  if (docRenderMode.value === 'template' && previewLoading.value) {
+    activeColorGroup.value = groupKey
+    say('Pratinjau template sedang dimuat, sorotan warna akan diarahkan otomatis.')
+    return
+  }
   const docRoot = document.getElementById('tulisan-asli')
   const marks = docRoot ? [...docRoot.querySelectorAll(`mark[data-hl-group="${groupKey}"]`)] : []
   if (!marks.length) {
@@ -429,8 +446,9 @@ function focusColorGroup(groupKey) {
   colorCursor.value = { group: groupKey, index: nextIdx }
   const target = marks[nextIdx]
   if (target) {
-    if (target.id && target.id.startsWith('m-')) {
-      selected.value = target.id.slice(2)
+    const issueId = target.dataset?.issueId || (target.id && target.id.startsWith('m-') ? target.id.slice(2) : '')
+    if (issueId) {
+      selected.value = issueId
       if (tab.value === 'perbaikan') nextTick(() => goTo('s-', selected.value))
     } else {
       selected.value = null
@@ -1441,8 +1459,16 @@ async function copyRevised() {
               :file-name="doc.file_name || doc.title || ''"
               :format="preservation?.format || ''"
               :loading-external="previewLoading"
+              :text="tab === 'perbaikan' ? revised : (doc.original_text || '')"
+              :issues="tab === 'perbaikan' ? revisedIssues : issues"
+              :stats="tab === 'perbaikan' ? revisedStats : stats"
+              :selected="selected"
+              :active-group="activeColorGroup"
+              :mode="tab === 'perbaikan' ? 'revised' : 'original'"
               max-height="none"
               :label="tab === 'perbaikan' && appliedIssues.length > 0 ? 'Pratinjau Template Hasil Revisi' : 'Pratinjau Template Dokumen Asli'"
+              @pick="pickFromDoc"
+              @rendered="onTemplateRendered"
               @switch-text="setDocRenderMode('highlight')"
             />
             <div v-else class="px-6 py-8 sm:px-12 sm:py-10">

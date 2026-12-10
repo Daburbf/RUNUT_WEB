@@ -23,6 +23,13 @@ import {
 } from '../../src/utils/revisionHighlight.js';
 
 import {
+  PAPER_GROUP_PALETTE,
+  buildHighlightMarks,
+  buildNormalizedIndex,
+  findMatchInNormalizedIndex,
+} from '../../src/utils/highlightMarks.js';
+
+import {
   TOKEN_PACKAGES as BE_PACKAGES,
   MIN_ANALYSIS_WORDS as BE_MIN_WORDS,
   WORDS_PER_TOKEN as BE_WORDS_PER_TOKEN,
@@ -335,4 +342,141 @@ test('FE-10: Pratinjau dokumen asli PDF/DOCX, proteksi kertas putih dark mode, d
 
   const mainCss = fs.readFileSync(path.join(rootDir, 'src/assets/main.css'), 'utf8');
   assert.ok(mainCss.includes('.runut-paper-sheet'), 'main.css harus melindungi kertas pratinjau agar tetap putih di dark mode');
+});
+
+test('FE-11: buildHighlightMarks menghasilkan semua 7 grup Warna Laporan Analisis pada mode asli & revisi', () => {
+  assert.deepEqual(
+    Object.keys(PAPER_GROUP_PALETTE).sort(),
+    ['ai', 'citation', 'formality', 'neutral', 'safe', 'sim', 'strong'],
+  );
+
+  const text = [
+    'Dalam era modern ini, sistem berjalan dengan sangat cepat sekali.',
+    'Analisis tersebut dilakukan secara sistimatis dan menyeluruh.',
+    'Kalimat yang meniru sumber luar tanpa mencantumkan rujukan sama sekali.',
+    'Hal ini diperkuat oleh temuan sebelumnya (Hilang, 2024) dan "kutipan langsung resmi" (Resmi, 2023).',
+    'Daftar Pustaka',
+    'Resmi, A. (2023). Pengujian Sistem. Jurnal Informatika.',
+  ].join('\n\n');
+
+  const sAi = text.indexOf('Dalam era modern ini');
+  const sForm = text.indexOf('sistimatis');
+  const sSim = text.indexOf('sangat cepat sekali');
+  const sStrong = text.indexOf('Kalimat yang meniru sumber luar tanpa mencantumkan rujukan sama sekali.');
+  const sQuote = text.indexOf('"kutipan langsung resmi"');
+  const bibStart = text.indexOf('Daftar Pustaka');
+
+  const issues = [
+    { id: 'i-ai', category: 'transition', start_pos: sAi, end_pos: sAi + 20, snippet: 'Dalam era modern ini', suggestion: 'Saat ini', decision: 'active' },
+    { id: 'i-form', category: 'formality', start_pos: sForm, end_pos: sForm + 10, snippet: 'sistimatis', suggestion: 'sistematis', decision: 'active' },
+    { id: 'i-sim', category: 'repetition', start_pos: sSim, end_pos: sSim + 19, snippet: 'sangat cepat sekali', suggestion: 'sangat cepat', decision: 'active' },
+  ];
+
+  const stats = {
+    citation_report: {
+      bibliography_found: true,
+      bibliography_start: bibStart,
+      missing_references: [{ citation: '(Hilang, 2024)' }],
+      direct_quotations: [{ start_pos: sQuote, end_pos: sQuote + '"kutipan langsung resmi"'.length, has_citation: true, citation: '(Resmi, 2023)' }],
+      in_text_citations: [],
+    },
+    similarity_report: {
+      findings: [
+        { category: 'unattributed_overlap', start_pos: sStrong, end_pos: sStrong + 71, original_passage: 'Kalimat yang meniru sumber luar tanpa mencantumkan rujukan sama sekali.' },
+      ],
+    },
+  };
+
+  const origMarks = buildHighlightMarks({ text, issues, stats, mode: 'original' });
+  const groups = new Set(origMarks.map((m) => m.group));
+  for (const g of ['ai', 'formality', 'sim', 'strong', 'citation', 'safe', 'neutral']) {
+    assert.ok(groups.has(g), `Grup warna "${g}" harus dihasilkan pada Teks Asli`);
+  }
+
+  // Pada mode revisi, saran yang sudah diterapkan berubah ke grup 'safe' & menyimpan altText (snippet asli)
+  const appliedIssues = issues.map((i) => ({ ...i, decision: 'applied' }));
+  const proj = projectIssuesToRevised(text, appliedIssues);
+  const revMarks = buildHighlightMarks({
+    text: proj.revisedText,
+    issues: proj.mappedIssues,
+    stats: projectStatsToRevised(stats, proj),
+    mode: 'revised',
+  });
+  const appliedAi = revMarks.find((m) => m.id === 'i-ai');
+  assert.ok(appliedAi);
+  assert.equal(appliedAi.group, 'safe');
+  assert.equal(appliedAi.text, 'Saat ini');
+  assert.equal(appliedAi.altText, 'Dalam era modern ini');
+});
+
+test('FE-12: buildNormalizedIndex & findMatchInNormalizedIndex mencocokkan teks PDF terpotong baris, smart-quote, ligature, & fallback revisi', () => {
+  // Simulasikan teks diekstrak dari PDF/DOCX dengan pemotongan baris, non-breaking space, smart quote, & ligature ﬁ
+  const renderedDocText = [
+    'LAPORAN PROYEK AKHIR',
+    'Dalam  era\nmodern\u00A0ini, evaluasi “klasi\uFB01kasi”\u00AD dokumen dilakukan—secara berkala.',
+    'Dalam era modern ini, hasil pengujian dicatat kembali.',
+    'Paragraf panjang yang menjelaskan perancangan antarmuka pengguna [1] berbasis user-centered design untuk meningkatkan efisiensi kerja mahasiswa.',
+  ].join('\n');
+
+  const idx = buildNormalizedIndex(renderedDocText);
+  const claimed = [];
+
+  // 1. Cocokkan frasa dengan newline, spasi ganda, smart quote, ligature fi, soft hyphen, dan em-dash
+  const m1 = findMatchInNormalizedIndex(
+    idx,
+    'Dalam era modern ini, evaluasi "klasifikasi" dokumen dilakukan-secara berkala.',
+    { approxRatio: 0.1, claimed },
+  );
+  assert.ok(m1, 'Harus cocok meski ada newline, NBSP, smart quotes, ligature fi, dan em-dash');
+  assert.match(renderedDocText.slice(m1.rawStart, m1.rawEnd), /Dalam\s+era\nmodern/);
+  claimed.push({ start: m1.rawStart, end: m1.rawEnd });
+
+  // 2. Kemunculan kedua dari frasa sama tidak tumpang tindih dengan kemunculan pertama
+  const m2 = findMatchInNormalizedIndex(idx, 'Dalam era modern ini', { approxRatio: 0.5, claimed });
+  assert.ok(m2, 'Harus menemukan kemunculan kedua yang belum diklaim');
+  assert.ok(m2.rawStart >= m1.rawEnd, 'Kemunculan kedua harus berada sesudah kemunculan pertama');
+  claimed.push({ start: m2.rawStart, end: m2.rawEnd });
+
+  // 3. Mode revisi fallback: suggestion tidak ada di PDF asli, tapi altNeedle (snippet asli) tetap ditemukan!
+  const mFallback = findMatchInNormalizedIndex(
+    idx,
+    'Teks hasil revisi yang belum diterapkan in-place pada PDF',
+    { altNeedle: 'hasil pengujian dicatat kembali.', approxRatio: 0.55, claimed },
+  );
+  assert.ok(mFallback, 'Harus jatuh ke altNeedle agar tetap tersorot pada PDF fixed-layout');
+  assert.equal(renderedDocText.slice(mFallback.rawStart, mFallback.rawEnd), 'hasil pengujian dicatat kembali.');
+  claimed.push({ start: mFallback.rawStart, end: mFallback.rawEnd });
+
+  // 4. Paragraf panjang dengan selipan catatan kaki [1] tetap cocok via anchor prefix + suffix
+  const mLong = findMatchInNormalizedIndex(
+    idx,
+    'Paragraf panjang yang menjelaskan perancangan antarmuka pengguna berbasis user-centered design untuk meningkatkan efisiensi kerja mahasiswa.',
+    { approxRatio: 0.75, claimed },
+  );
+  assert.ok(mLong, 'Paragraf panjang dengan selipan catatan kaki harus tetap ditemukan');
+  assert.match(renderedDocText.slice(mLong.rawStart, mLong.rawEnd), /^Paragraf panjang.*mahasiswa\.$/);
+});
+
+test('FE-13: DocumentPreview & ResultView menghubungkan sorotan 7 warna dan klik temuan untuk Template PDF dan DOCX', () => {
+  const previewSrc = fs.readFileSync(path.join(rootDir, 'src/components/DocumentPreview.vue'), 'utf8');
+  assert.ok(previewSrc.includes('applyPdfHighlights'), 'DocumentPreview harus menyorot Template PDF');
+  assert.ok(previewSrc.includes('applyDocxHighlights'), 'DocumentPreview harus menyorot Template DOCX');
+  assert.ok(previewSrc.includes('unwrapDocxMarks'), 'DocumentPreview harus membersihkan mark DOCX sebelum re-apply');
+  assert.ok(previewSrc.includes('data-hl-group') || previewSrc.includes('dataset.hlGroup'), 'Mark template harus memasang data-hl-group agar Warna Laporan Analisis bisa melompat');
+  assert.ok(previewSrc.includes('mark.id = `m-${'), 'Mark template harus memasang id="m-<id>" agar klik kartu Temuan bisa melompat ke posisi teks');
+  assert.ok(previewSrc.includes("emit('pick'"), 'Klik sorotan di template PDF/DOCX harus memancarkan event pick');
+
+  const resultSrc = fs.readFileSync(path.join(rootDir, 'src/views/ResultView.vue'), 'utf8');
+  assert.ok(resultSrc.includes(':text="tab === \'perbaikan\' ? revised'), 'ResultView harus meneruskan teks asli/revisi ke DocumentPreview');
+  assert.ok(resultSrc.includes(':issues="tab === \'perbaikan\' ? revisedIssues : issues"'), 'ResultView harus meneruskan daftar temuan ke DocumentPreview');
+  assert.ok(resultSrc.includes(':stats="tab === \'perbaikan\' ? revisedStats : stats"'), 'ResultView harus meneruskan stats ke DocumentPreview');
+  assert.ok(resultSrc.includes(':selected="selected"'), 'ResultView harus meneruskan selected ke DocumentPreview');
+  assert.ok(resultSrc.includes(':active-group="activeColorGroup"'), 'ResultView harus meneruskan activeColorGroup ke DocumentPreview');
+  assert.ok(resultSrc.includes('@pick="pickFromDoc"'), 'ResultView harus menangani klik sorotan template via pickFromDoc');
+  assert.ok(resultSrc.includes('@rendered="onTemplateRendered"'), 'ResultView harus mengarahkan scroll otomatis setelah template selesai dirender');
+
+  const mainCss = fs.readFileSync(path.join(rootDir, 'src/assets/main.css'), 'utf8');
+  assert.ok(mainCss.includes('.runut-pdf-hl-layer'), 'main.css harus memiliki layer sorotan PDF');
+  assert.ok(mainCss.includes('mark.runut-docx-mark'), 'main.css harus memiliki styling sorotan DOCX');
+  assert.ok(mainCss.includes('mark.runut-tpl-mark-active'), 'main.css harus memiliki styling sorotan aktif');
 });
