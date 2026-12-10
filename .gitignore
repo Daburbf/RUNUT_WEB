@@ -11,5 +11,6 @@ server/.env.backup-*
 .tmp/
 .data/
 server/.data/
+*.traineddata
 
 .vercel
