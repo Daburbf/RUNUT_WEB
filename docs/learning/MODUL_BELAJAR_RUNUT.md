@@ -154,32 +154,46 @@ Semua proses di tahap ini berjalan di server menggunakan **JavaScript murni + al
 3. **Pemeriksaan Integritas Sitasi:**
    - **Pustaka Hilang (`missing_references`):** Dikutip di naskah, tapi tidak ada di Daftar Pustaka.
    - **Pustaka Tidak Dipakai (`unused_references`):** Ada di Daftar Pustaka, tapi tidak pernah dikutip di naskah.
-   - **Duplikat (`duplicate_references`)** & **Ketidaksesuaian Metadata (`metadata_mismatches`)**.
+   - **Duplikat (`duplicate_references`)** & **Ketidaksesuaian Metadata (`metadata_mismatches`)** (misalnya di naskah tertulis tahun 2022, padahal di DOI resminya tahun 2024).
 4. **Deteksi Kutipan Langsung (`extractDirectQuotations`):** Menangkap teks di dalam tanda petik `"..."` / `“...”`, mengecek apakah ada sitasi dan nomor halaman di dekatnya, lalu melindunginya dari parafrase otomatis.
-5. **Verifikasi Daring Gratis (`academicSources.js`):** Memverifikasi DOI maupun judul/penulis entri daftar pustaka ke API gratis **Crossref, OpenAlex, Unpaywall, Semantic Scholar, DOAJ, dan PubMed Central**, lengkap dengan status (`Verified`, `Partially Verified`, `Metadata Mismatch`, `Not Found`) dan tautan sumber yang bisa diklik.
+5. **Verifikasi Daring Memakai API Publik Gratis (`academicSources.js`):**
+   - **Apa itu API Publik Gratis?** Layanan basis data karya ilmiah resmi di internet yang **boleh diakses gratis dan legal** lewat permintaan HTTP (`fetch`) tanpa perlu beli langganan seperti Turnitin/Scopus berbayar.
+   - **Daftar lengkap API Publik Gratis yang dipakai RUNUT & perannya:**
+
+| Nama API Publik | Endpoint / Basis Data | Peran Spesifik di RUNUT |
+| --- | --- | --- |
+| **OpenAlex** | `api.openalex.org` (Indeks karya ilmiah terbuka dunia, mencakup banyak jurnal Indonesia SINTA/Garuda) | Mencari sumber pembanding similarity secara independen dari kata kunci paragraf + cek referensi & rekonstruksi abstrak |
+| **Crossref** | `api.crossref.org` (Lembaga resmi pendaftaran DOI internasional) | Mengecek apakah DOI di Daftar Pustaka valid/asli, mencocokkan judul-penulis-tahun, dan mencari abstrak pembanding |
+| **Semantic Scholar** | `api.semanticscholar.org` (Basis data riset dari Allen Institute for AI) | Mencari paper & abstrak ilmiah yang topiknya dekat dengan paragraf di dokumen user |
+| **Unpaywall** | `api.unpaywall.org` (Pencari versi legal *Open Access* dari sebuah DOI) | Mengecek apakah jurnal ber-DOI punya salinan gratis legal (*Open Access*) atau terkunci (*Paywalled*) |
+| **DOAJ** | `doaj.org/api` (*Directory of Open Access Journals*) | Verifikasi jurnal *open access* resmi pada entri daftar pustaka |
+| **PubMed Central / Europe PMC** | Basis data jurnal sains & kesehatan terbuka | Verifikasi referensi ilmiah dan mengambil teks terbuka bila tersedia |
+| **DataCite / arXiv / Open Library** | Repositori dataset, preprint informatika/sains, & katalog buku | Verifikasi tambahan untuk DOI dataset, paper *preprint*, serta referensi buku |
+
+   - **Aturan kejujuran & legalitas:** RUNUT **tidak pernah** melakukan *scraping* ilegal atau menembus *paywall* jurnal berbayar. Jika artikel terkunci *paywall*, RUNUT menandai statusnya secara jujur sebagai `Paywalled` atau `Metadata Only`.
 
 ### 3D. Mesin Kemiripan / Similarity Multi-Sumber (`similarity.js`, `sourceFetcher.js`)
-1. **Pemeriksaan Internal Dokumen:**
-   - **Duplikasi Paragraf Penuh (`repeated_paragraph`)**
-   - **Kemiripan Paragraf Tinggi (`paragraph_overlap`)** menggunakan *3-gram/4-gram containment* & *cosine overlap*
-   - **Kalimat Berulang Identik (`repeated_sentence`)**
-   - **Frasa 5 Kata Berulang (`exact_phrase_matching`)** — mengecualikan frasa akademik umum seperti *"penelitian ini bertujuan untuk"*.
+1. **Pemeriksaan Internal Dokumen (Membandingkan Teks dengan Dirinya Sendiri):**
+   - **Duplikasi Paragraf Penuh (`repeated_paragraph`):** Menangkap 2 paragraf yang sama persis.
+   - **Kemiripan Paragraf Tinggi (`paragraph_overlap`):** Menangkap paragraf yang sebagian besar isinya mengulang paragraf sebelumnya.
+   - **Kalimat Berulang Identik (`repeated_sentence`):** Menangkap kalimat yang muncul ulang di bagian lain.
+   - **Frasa 5 Kata Berulang (`exact_phrase_matching`):** Menangkap rangkaian 5 kata berurutan yang berulang (mengecualikan frasa akademik umum seperti *"penelitian ini bertujuan untuk"*).
 2. **Pencarian Sumber Eksternal Paralel & Gratis (`discoverMultiSources`):**
-   - Mengumpulkan korpus pembanding dari 4 sumber:
-     1. File referensi tambahan (jika user mengunggah `reference_files`).
-     2. Tautan URL yang tertulis di dalam dokumen (diambil lewat `sourceFetcher.js` dengan **proteksi SSRF ketat** yang memblokir `localhost`, IP privat, dan metadata cloud).
-     3. Abstrak/teks dari sumber sitasi yang sudah terverifikasi.
-     4. **Pencarian Independen Paralel** menggunakan hingga 5 kueri kata kunci distingtif lintas paragraf (awal, tengah, akhir) yang sudah dibersihkan dari *stopwords* Indonesia & Inggris, dikirim serentak (`Promise.allSettled`) ke:
-        - **OpenAlex API** (mencakup banyak jurnal Indonesia SINTA/Garuda & internasional)
-        - **Semantic Scholar API**
-        - **Crossref Works API**
-     - Menggunakan *time budget* internal (`maxBudgetMs`) sehingga bila salah satu API eksternal lambat, **hasil dari API lain yang sudah selesai tetap dipertahankan** (tidak dibuang).
-3. **Algoritma Pencocokan & Pengelompokan *Turnitin-Style*:**
-   - Mengecek tiap kalimat dan paragraf dengan: *normalized exact match*, *3-gram & 5-gram containment*, *Jaccard similarity*, *Longest Common Phrase (LCP)*, dan *Cosine Overlap* (memisahkan kemiripan leksikal vs kemiripan semantik).
-   - Kalimat-kalimat berurutan dalam satu paragraf yang cocok dengan sumber sama otomatis digabungkan menjadi **blok paragraf utuh** agar tidak terpecah-pecah.
-   - Membedakan status: `unattributed_overlap` (kecocokan kuat tanpa sitasi), `close_paraphrase` (indikasi *patchwriting*), `direct_quotation`, `properly_cited`, dan `semantic_similarity`.
+   - Mengumpulkan korpus pembanding dari **4 sumber sekaligus**:
+     1. **File referensi tambahan** (jika user ikut mengunggah dokumen pembanding `reference_files`).
+     2. **URL yang tertulis di dalam dokumen** — diambil oleh `sourceFetcher.js` dengan **proteksi SSRF** (SSRF = serangan yang memaksa server mengakses jaringan internal; RUNUT memblokir `localhost`, IP privat `10.x`/`192.168.x`, dan IP metadata cloud).
+     3. **Abstrak/teks dari sumber sitasi** yang sudah terverifikasi di langkah 3C.
+     4. **Pencarian Independen Paralel** — RUNUT mengambil hingga 5 potongan kata kunci distingtif dari paragraf awal, tengah, dan akhir dokumen (setelah membuang kata sambung/*stopwords* seperti *yang, dengan, untuk, adalah*), lalu menembakkannya serentak (`Promise.allSettled`) ke **OpenAlex + Semantic Scholar + Crossref** dengan batas waktu internal (`maxBudgetMs`). Jadi kalau salah satu API sedang lambat, hasil dari API lain yang sudah masuk **tetap dipakai** (tidak dibuang).
+3. **Penjelasan Algoritma Pencocokan Teks (Biar Kebayang Cara Hitungnya):**
+   - **Normalized Exact Match:** Huruf dikecilkan semua & tanda baca dibersihkan, lalu dicek apakah satu kalimat muncul persis di sumber pembanding.
+   - **N-gram (3-gram & 5-gram):** Memecah kalimat menjadi potongan berurutan per 3 kata atau 5 kata. Contoh: *"sistem evaluasi usability website"* → 3-gram: `["sistem evaluasi usability", "evaluasi usability website"]`.
+   - **Containment:** Menghitung berapa persen potongan n-gram dari kalimat user yang muncul di sumber pembanding (misal 4 dari 5 potongan 3-gram cocok → 80%).
+   - **Jaccard Similarity:** Rasio irisan dibanding gabungan himpunan n-gram kedua teks (`|A ∩ B| / |A ∪ B|`).
+   - **Longest Common Phrase (LCP):** Mencari rangkaian kata berurutan terpanjang yang sama persis antara kalimat user dan sumber (jika >= 6 kata berurutan sama persis, langsung ditandai).
+   - **Cosine Overlap:** Mengukur kemiripan berdasarkan frekuensi kemunculan kata meski urutan katanya sudah dibolak-balik — dipakai untuk memisahkan **kemiripan leksikal** (susunan kata mirip) dengan **kemiripan semantik** (gagasan/topik sangat dekat).
+   - **Pengelompokan *Turnitin-Style*:** Kalimat-kalimat berurutan dalam 1 paragraf yang cocok dengan sumber sama otomatis digabung menjadi **1 blok paragraf utuh** agar sorotan rapi.
 4. **Integrasi ke Skor Similarity Utama:**
-   - Jika ditemukan kecocokan pada korpus pembanding (`corpus_similarity_percent > 0`), skor similarity utama digabung dengan sinyal baru `external_corpus_match` sehingga angka di layar mencerminkan pengulangan internal sekaligus kecocokan eksternal.
+   - Jika ditemukan kecocokan pada korpus pembanding (`corpus_similarity_percent > 0`), skor similarity utama digabung dengan sinyal `external_corpus_match` sehingga angka di layar mencerminkan pengulangan internal sekaligus kecocokan eksternal.
 
 ---
 
@@ -315,3 +329,30 @@ Terpisah dari dokumen revisi, user dapat mengunduh **Laporan Analisis PDF** atau
 | **Penyuntingan AI** | OpenRouter (`:free`) & Google Gemini Free | Free Tier (Gratis) | Audit per paragraf, anti-AI-slop, & parafrase struktural mendalam |
 | **Sertifikat & QR Code** | `qrcode` + Node `crypto` (HMAC-SHA256) | MIT / Built-in (Gratis) | Membuat QR verifikasi offline & tanda tangan digital anti-pemalsuan |
 | **Database & File Store** | PostgreSQL (Neon Free) + `pg` | Free Tier (Gratis) | Simpan dokumen, analisis, temuan, token atomik, & file template asli |
+
+---
+
+## 10. Contoh Simulasi Nyata 1 Dokumen dari Awal Sampai Selesai
+
+Supaya makin mudah dibayangkan, begini perjalanan nyata saat kamu mengunggah `LAPORAN_PROYEK_AKHIR_IMK.docx` berisi **1.500 kata** (ada halaman sampul berlogo, 5 bab, dan Daftar Pustaka):
+
+1. **Unggah File di `/analisis`:**
+   - Browser langsung menampilkan halaman sampul berlogo & isi Word lewat **`docx-preview`** (kertas tetap putih meski dark mode aktif).
+   - Server menghitung estimasi gratis lewat `/api/analysis/estimate`: `1.500 kata → 2 token`, Bahasa Indonesia valid.
+2. **Klik "Mulai Analisis · 2 Token":**
+   - Server cek *magic bytes* DOCX (aman, bukan terenkripsi/makro), ekstrak teks XML, cek kebijakan bahasa 3-zona (misal *Abstract* Inggris otomatis dilindungi), lalu memotong **2 token** secara atomik.
+3. **Mesin Deterministik Berjalan (~2–5 detik):**
+   - `stats.js` mengabaikan halaman sampul, judul BAB, & caption Tabel/Gambar, lalu menghitung kata/frasa/pembuka berulang.
+   - `writingProfileDetector.js` mendeteksi profil **`academic`**.
+   - `citations.js` menemukan `Daftar Pustaka`, mengecek sitasi `(Santoso, 2024)`, dan memverifikasi DOI-nya ke **Crossref / OpenAlex / Unpaywall**.
+   - `similarity.js` mengambil kata kunci distingtif dari paragraf awal, tengah, & akhir, lalu menanyakan **OpenAlex + Semantic Scholar + Crossref** secara paralel untuk mencari kecocokan eksternal & pengulangan internal.
+4. **Mesin AI + Penyaringan Berjalan:**
+   - Teks dipecah menjadi potongan ber-offset (`chunk.js`), lalu dikirim paralel ke model AI gratis dengan membawa bukti temuan similarity agar AI membuat **parafrase struktural mendalam**.
+   - `calibrateIssues` & `aiValidate.js` memastikan setiap kutipan cocok 100% di naskah, membuang saran yang menyentuh Daftar Pustaka/kutipan langsung/Abstract Inggris, lalu menggabungkan perbaikan ejaan baku dari kamus lokal **KBBI/EYD V** (`kbbiChecker.js`).
+5. **Review di `/hasil/:id`:**
+   - File `.docx` asli tersimpan utuh di database. Kamu bisa melihat sorotan **7 Warna Laporan Analisis** baik di mode **Sorotan Teks** maupun langsung di atas **Template DOCX** (klik warna untuk melompat, klik kartu Temuan untuk langsung mengarah ke halaman Word-nya).
+   - Di panel **Temuan**, klik **Terapkan Semua** → skor **Similarity** langsung turun signifikan (mis. dari `58%` ke `<20%` zona **Aman**) dan terlihat perbandingannya di tab **Ringkasan (Sebelum vs Sesudah Revisi)**.
+6. **Unduh Hasil:**
+   - **Dokumen Revisi (.DOCX · 1 Token):** Hanya teks yang disetujui yang berubah di dalam XML Word — logo sampul, margin, tabel, dan Daftar Pustaka tetap 100% utuh, **tanpa watermark RUNUT**.
+   - **Laporan Analisis (.PDF / .DOCX · 1 Token):** Berisi **Logo RUNUT**, **ID Sertifikat (`RNT-...`)**, sidik jari **SHA-256**, skor sebelum→sesudah revisi, seluruh rincian temuan berwarna, dan **QR Code** yang bila dipindai membuka halaman verifikasi publik `/verifikasi`.
+
