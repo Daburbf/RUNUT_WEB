@@ -819,27 +819,8 @@ async function copyRevised() {
           </button>
         </nav>
 
-        <!-- Kanan: Tombol Utama + Dropdown Unduh Terpadu + Menu Lainnya -->
+        <!-- Kanan: Dropdown Unduh Terpadu + Menu Lainnya -->
         <div class="flex shrink-0 items-center gap-2 xl:justify-self-end">
-          <button
-            v-if="activeSafeIssues.length && activeSection === 'perbaikan'"
-            type="button"
-            :disabled="busy"
-            class="swiss-snap min-h-[36px] whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
-            @click="acceptAll"
-          >
-            <i class="fa-solid fa-check-double mr-1"></i>Terapkan Semua
-          </button>
-          <button
-            v-else-if="manualReviewCount && activeSection === 'perbaikan'"
-            type="button"
-            :disabled="busy"
-            class="swiss-snap min-h-[36px] whitespace-nowrap border-2 border-black bg-white px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-black hover:border-[#FF3000] hover:bg-[#FF3000] hover:text-white disabled:opacity-40"
-            @click="acceptAllManual"
-          >
-            <i class="fa-solid fa-shield-check mr-1"></i>Terapkan Cek Manual ({{ manualReviewCount }})
-          </button>
-
           <details
             ref="dlEl"
             name="result-toolbar-menu"
@@ -1572,6 +1553,37 @@ async function copyRevised() {
           <!-- Progress Bar Tipis -->
           <div v-if="issues.length" class="h-1 w-full bg-black/10" role="progressbar" aria-label="Progres keputusan" :aria-valuenow="progress" aria-valuemin="0" aria-valuemax="100">
             <div class="h-full bg-[#FF3000] transition-[width] duration-300" :style="{ width: progress + '%' }"></div>
+          </div>
+
+          <!-- Bar Aksi Cepat Temuan (Terapkan Semua / Cek Manual) -->
+          <div
+            v-if="activeSafeIssues.length || manualReviewCount"
+            class="flex flex-wrap items-center gap-2 border-b border-black/15 bg-[#FAFAFA] px-3 py-2"
+          >
+            <button
+              v-if="activeSafeIssues.length"
+              type="button"
+              :disabled="busy"
+              class="swiss-snap flex min-h-[34px] flex-1 items-center justify-center gap-1.5 whitespace-nowrap border-2 border-[#FF3000] bg-[#FF3000] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-white hover:border-black hover:bg-black disabled:opacity-40"
+              @click="acceptAll"
+            >
+              <i class="fa-solid fa-check-double"></i>
+              <span>Terapkan Semua ({{ activeSafeIssues.length }})</span>
+            </button>
+            <button
+              v-if="manualReviewCount"
+              type="button"
+              :disabled="busy"
+              :class="[
+                'swiss-snap flex min-h-[34px] items-center justify-center gap-1.5 whitespace-nowrap border-2 border-black bg-white px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-black hover:border-[#FF3000] hover:bg-[#FF3000] hover:text-white disabled:opacity-40',
+                !activeSafeIssues.length ? 'flex-1' : '',
+              ]"
+              title="Terapkan seluruh saran yang ditandai perlu cek manual (meminta konfirmasi)"
+              @click="acceptAllManual"
+            >
+              <i class="fa-solid fa-shield-halved"></i>
+              <span>Cek Manual ({{ manualReviewCount }})</span>
+            </button>
           </div>
 
           <!-- Daftar Kartu Saran -->
