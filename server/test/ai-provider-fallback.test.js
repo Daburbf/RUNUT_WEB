@@ -263,3 +263,99 @@ test('Quota Monitor: OpenRouter /key endpoint retrieves account limits and handl
   });
   assert.equal(offline.available, false);
 });
+
+test('AI Provider: Stalling SSE body after HTTP 200 headers aborts at timeoutMs and fails over to Gemini', async () => {
+  resetAiUsageForTest();
+  let canceledBody = false;
+  const env = {
+    STRICT_FREE_AI_ONLY: 'false',
+    AI_PROVIDER: 'openai',
+    AI_BASE_URL: 'https://api.siboi.dev/v1',
+    AI_API_KEY: 'sk-siboi-test',
+    AI_MODEL: 'deepseek-v4.1-flash',
+    GEMINI_API_KEY: 'gm-test-key',
+    GEMINI_CONTENT_MODEL: 'gemini-3-flash-preview',
+    AI_TIMEOUT_MS: '80',
+    AI_MAX_RETRIES_PER_PROVIDER: '0',
+  };
+
+  const fetchImpl = async (url, { signal } = {}) => {
+    if (url.includes('siboi.dev')) {
+      // Simulate api.siboi.dev: returns HTTP 200 headers immediately, then stalls on SSE body.
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) },
+        body: {
+          cancel: async () => { canceledBody = true; },
+        },
+        text: () => new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve(': keep-alive\n\n'), 10000);
+          t.unref?.();
+          signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            const e = new Error('The operation was aborted.');
+            e.name = 'AbortError';
+            reject(e);
+          }, { once: true });
+        }),
+      };
+    }
+    return mockResponse(200, validAiPayload(SAMPLE_TEXT, 'gemini-after-sse-timeout'));
+  };
+
+  const started = Date.now();
+  const out = await analyzeWithProvider(SAMPLE_TEXT, { fetchImpl, retryBaseDelayMs: 1 }, env);
+  const elapsed = Date.now() - started;
+
+  assert.equal(out.provider, 'gemini');
+  assert.equal(out.fallbackUsed, true);
+  assert.equal(out.primaryError.code, 'AI_TIMEOUT');
+  assert.ok(elapsed < 1000, `Expected fast SSE timeout failover (<1000ms), got ${elapsed}ms`);
+  assert.equal(canceledBody, true);
+});
+
+test('AI Provider: Gemini per-model HTTP 429 quota fails over to sibling Gemini model without locking account', async () => {
+  resetAiUsageForTest();
+  const triedModels = [];
+  const env = {
+    STRICT_FREE_AI_ONLY: 'false',
+    AI_PROVIDER: 'openai',
+    AI_BASE_URL: 'https://api.siboi.dev/v1',
+    AI_API_KEY: 'sk-siboi-test',
+    AI_MODEL: 'deepseek-v4.1-flash',
+    GEMINI_API_KEY: 'gm-test-key',
+    GEMINI_CONTENT_MODEL: 'gemini-3-flash-preview',
+    AI_TIMEOUT_MS: '5000',
+    AI_MAX_RETRIES_PER_PROVIDER: '0',
+  };
+
+  const fetchImpl = async (url, init = {}) => {
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (url.includes('siboi.dev')) {
+      triedModels.push(`siboi:${body.model}`);
+      return mockResponse(503, 'Busy');
+    }
+    if (url.endsWith('/models')) {
+      return mockResponse(200, {
+        data: [
+          { id: 'models/gemini-3-flash-preview' },
+          { id: 'models/gemini-3.5-flash' },
+          { id: 'models/gemini-3.5-flash-lite' },
+        ],
+      });
+    }
+    triedModels.push(`gemini:${body.model}`);
+    if (body.model === 'gemini-3-flash-preview') {
+      return mockResponse(429, { error: { message: 'You exceeded your current quota, please check your plan.' } });
+    }
+    return mockResponse(200, validAiPayload(SAMPLE_TEXT, `gemini-${body.model}`));
+  };
+
+  const out = await analyzeWithProvider(SAMPLE_TEXT, { fetchImpl, retryBaseDelayMs: 1 }, env);
+  assert.equal(out.provider, 'gemini');
+  assert.notEqual(out.model, 'gemini-3-flash-preview');
+  assert.equal(out.fallbackUsed, true);
+  assert.ok(triedModels.includes('gemini:gemini-3-flash-preview'));
+  assert.ok(triedModels.length >= 3, `Expected failover to sibling Gemini model, tried: ${triedModels.join(', ')}`);
+});

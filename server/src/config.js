@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-dotenv.config({ path: path.resolve(__dirname, '../.env') });
-dotenv.config();
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config({ path: path.resolve(__dirname, '../.env') });
+  dotenv.config();
+}
 
 const cleanEnv = (v) => String(v ?? '').replace(/^\uFEFF/, '').trim();
 

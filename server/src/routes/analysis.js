@@ -20,6 +20,7 @@ import {
 import {
   detectDocumentLanguage,
   detectDocumentType,
+  evaluateDocumentLanguagePolicy,
   resolveWritingProfile,
 } from '../services/prompts/writingEngine.js';
 import { analyzeSimilarity, fetchAccessibleExternalSources } from '../services/similarity.js';
@@ -258,10 +259,14 @@ export const estimateAnalysis = asyncHandler(async (req, res) => {
 
   const summary = await tokenTransactions.summaryByUser(req.user.id);
   const estimate = estimateTextAnalysis(text, summary.balance);
+  const languageCheck = text.trim() ? evaluateDocumentLanguagePolicy(text) : null;
+  const canAnalyze = Boolean(estimate.can_analyze && (!languageCheck || languageCheck.allowed));
   const fileTitle = req.file ? String(req.file.originalname || '').replace(/\.[^.]+$/, '').trim().slice(0, 255) : '';
 
   res.json({
     ...estimate,
+    can_analyze: canAnalyze,
+    language_check: languageCheck,
     title: fileTitle || undefined,
     file_name: req.file ? req.file.originalname : null,
     extracted_text: req.file ? text : undefined,
@@ -308,6 +313,21 @@ export const createAnalysis = asyncHandler(async (req, res) => {
   }
   if (req.body?.ai_consent !== true && req.body?.ai_consent !== 'true') {
     throw new HttpError(400, 'Persetujuan diperlukan: teks akan dikirim ke layanan AI yang dikonfigurasi server untuk dianalisis.', { code: 'AI_CONSENT_REQUIRED' });
+  }
+
+  // Enforce Indonesian-focus language policy BEFORE deducting tokens:
+  // block full/overwhelmingly English (or non-Indonesian) documents while allowing
+  // Indonesian documents with partial English (abstracts, technical terms, quotes, bibliography).
+  const languageCheck = evaluateDocumentLanguagePolicy(text);
+  if (!languageCheck.allowed) {
+    throw new HttpError(422, languageCheck.reason, {
+      code: 'UNSUPPORTED_LANGUAGE',
+      primary_language: languageCheck.primary_language,
+      english_ratio: languageCheck.english_ratio,
+      indonesian_ratio: languageCheck.indonesian_ratio,
+      english_sentences: languageCheck.english_sentences,
+      indonesian_sentences: languageCheck.indonesian_sentences,
+    });
   }
 
   const rawIdemKey = req.headers['idempotency-key'] || req.body?.idempotency_key || '';
@@ -400,9 +420,8 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       const stats = computeStats(text);
       stats.scores = computeScores(text, stats);
 
-      // Stage 2 & 3 & 5: Automatic language, writing-context detection (profile, tone, audience, purpose), citation validation, and similarity analysis
-      const requestedLang = String(req.body?.language || '').trim().toLowerCase();
-      const docLanguage = (requestedLang === 'id' || requestedLang === 'en') ? requestedLang : detectDocumentLanguage(text);
+      // Stage 2 & 3 & 5: Indonesian-focused language, writing-context detection (profile, tone, audience, purpose), citation validation, and similarity analysis
+      const docLanguage = 'id';
       const profileInfo = resolveWritingProfile('auto', text);
       const docType = profileInfo.profile === 'academic' ? 'academic_report' : detectDocumentType(text);
       const inferredTone = profileInfo.tone || '';
@@ -420,8 +439,9 @@ export const createAnalysis = asyncHandler(async (req, res) => {
         : (explicitlyEnabled || process.env.NODE_ENV !== 'test');
       const citationReport = await validateCitations(text, {
         verifyExternal: verifyExternalCitations,
+        footnotesText: uploadedDoc?.metadata?.footnotes_text || '',
         timeoutMs: 2500,
-        maxBudgetMs: 7000,
+        maxBudgetMs: process.env.VERCEL ? 8500 : 12000,
       });
       const referenceTexts = parseReferenceTexts(req.body?.reference_texts);
       // Extract text from any user-uploaded reference source documents without modifying them
@@ -458,14 +478,14 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       });
 
       const evidence = buildEvidenceBrief(stats, similarityReport);
-      const chunkChars = Number(process.env.AI_CHUNK_CHARS) || (process.env.VERCEL ? 16000 : undefined);
-      const parallelLimit = Number(process.env.AI_PARALLEL) || (process.env.VERCEL ? 2 : AI_PARALLEL);
-      const perChunkMaxIssues = Number(process.env.AI_CHUNK_MAX_ISSUES) || (process.env.VERCEL ? 16 : AI_MAX_ISSUES);
+      const chunkChars = Number(process.env.AI_CHUNK_CHARS) || (process.env.VERCEL ? 2800 : undefined);
+      const parallelLimit = Number(process.env.AI_PARALLEL) || (process.env.VERCEL ? 3 : AI_PARALLEL);
+      const perChunkMaxIssues = Number(process.env.AI_CHUNK_MAX_ISSUES) || (process.env.VERCEL ? 10 : AI_MAX_ISSUES);
       const chunks = splitForAi(text, chunkChars);
       const startedAt = Date.now();
-      // Pengaman batas waktu keras: pada Vercel (batas 60 dtk), hentikan analisis di 52 dtk
+      // Pengaman batas waktu keras: pada Vercel (maxDuration 300 dtk), hentikan analisis di 265 dtk
       // agar blok catch sempat menjalankan auto-refund token ke database sebelum proses dimatikan paksa.
-      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 240000 : 180000);
+      const hardDeadlineMs = Number(process.env.ANALYSIS_DEADLINE_MS) || (process.env.VERCEL ? 265000 : 180000);
 
       let deadlineTimer = null;
       const runChunks = mapLimit(chunks, parallelLimit, async (chunk) => {
@@ -543,7 +563,17 @@ export const createAnalysis = asyncHandler(async (req, res) => {
           const start = issue.start_pos + result.chunk.offset;
           const end = issue.end_pos + result.chunk.offset;
           // Protect bibliography section from automated text edits
-          if (citationReport.bibliography_found && citationReport.bibliography_start >= 0 && start >= citationReport.bibliography_start) {
+          const bibEnd = Number.isInteger(citationReport.bibliography_end) && citationReport.bibliography_end > citationReport.bibliography_start
+            ? citationReport.bibliography_end
+            : text.length;
+          if (citationReport.bibliography_found && citationReport.bibliography_start >= 0 && start >= citationReport.bibliography_start && start < bibEnd) {
+            continue;
+          }
+          // Protect direct quotations from automated text rewrites
+          const insideDirectQuote = (citationReport.direct_quotations || []).some(
+            (q) => start >= q.start_pos && end <= q.end_pos,
+          );
+          if (insideDirectQuote) {
             continue;
           }
           // Skip structural lines (TOC, headings, subheadings, table/figure captions) unless the issue is a genuine typo/spelling fix
@@ -631,6 +661,12 @@ export const createAnalysis = asyncHandler(async (req, res) => {
       const enrichedStats = {
         ...stats,
         document_language: docLanguage,
+        language_policy: {
+          primary_language: languageCheck.primary_language,
+          indonesian_ratio: languageCheck.indonesian_ratio,
+          english_ratio: languageCheck.english_ratio,
+          is_partial_english: Boolean(languageCheck.is_partial_english),
+        },
         document_type: docType,
         writing_profile: profileInfo.profile,
         writing_profile_label: profileInfo.label,

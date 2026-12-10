@@ -8,7 +8,49 @@ import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import { createHash } from 'node:crypto';
 
 const W_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const BIB_HEADING_RE = /^(daftar pustaka|referensi|kepustakaan|references|bibliography|works cited)\s*:?$/i;
+const DOCX_TOC_LEADER_RE = /(?:\.{2,}|…|_{3,}|\t|\s{3,})\s*(?:[ivxlcdm]{1,6}|\d{1,4})\s*$/i;
+const DOCX_BIB_CORE_RE = /^(?:daftar\s+(?:pustaka(?:\s+acuan)?|referensi|refrensi|kepustakaan|rujukan|bacaan|sumber(?:\s+(?:pustaka|referensi|rujukan))?|pustaka\s*(?:\/|dan|&)\s*referensi)|daftar\s+pustka|sumber\s+(?:pustaka|referensi|refrensi|rujukan|bacaan|acuan)|pustaka\s+acuan|kepustakaan|referensi|refrensi|rujukan|bibliografi|references|reference\s+list|bibliography|works\s+cited|literature\s+cited)\s*:?$/i;
+const DOCX_POST_BIB_RE = /^(?:(?:bab|chapter)\s+[ivxlcdm0-9]+[.\s:-]*)?(?:(?:\d+(?:\.\d+)*|[ivxlcdm]+|[a-z])[.)]\s*)?(?:lampiran(?:\s+[0-9ivxlcdma-z]+)?|appendi(?:x|ces)(?:\s+[0-9ivxlcdma-z]+)?|biodata(?:\s+penulis)?|riwayat\s+hidup(?:\s+penulis)?|curriculum\s+vitae)\s*:?$/i;
+
+function isDocxBibHeading(rawText) {
+  const cleaned = String(rawText || '').replace(/\u00A0/g, ' ').replace(/[\u200B\uFEFF\u00AD]/g, '').trim();
+  if (!cleaned || cleaned.length > 140 || DOCX_TOC_LEADER_RE.test(cleaned)) return false;
+  let s = cleaned
+    .replace(/^#{1,6}\s*/, '')
+    .replace(/^(?:bab|chapter|bagian|section)\s+[ivxlcdm0-9]+(?:[.\-]\d+)?\s*[:.\-–—]?\s*/i, '')
+    .replace(/^(?:\d+(?:\.\d+){0,3}|[ivxlcdm]{1,5}|[a-z])[.)]\s+/i, '')
+    .trim();
+  if (/^(?:[\p{L}]\s+){4,}[\p{L}]$/u.test(s)) {
+    s = s.split(/\s{2,}/).map((w) => w.replace(/\s+/g, '')).join(' ');
+  }
+  return DOCX_BIB_CORE_RE.test(s.replace(/\s+/g, ' '));
+}
+
+async function extractNotesXmlText(zip, xmlPath, tagName) {
+  const file = zip.file(xmlPath);
+  if (!file) return '';
+  try {
+    const xmlStr = await file.async('string');
+    assertSafeXml(xmlStr);
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xmlStr, 'application/xml');
+    const nodes = doc.getElementsByTagNameNS(W_NS, tagName);
+    const lines = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const nType = n.getAttribute('w:type') || n.getAttribute('type') || '';
+      if (/separator/i.test(nType)) continue;
+      const tNodes = n.getElementsByTagNameNS(W_NS, 't');
+      let txt = '';
+      for (let j = 0; j < tNodes.length; j++) txt += tNodes[j].textContent || '';
+      const trimmed = txt.trim();
+      if (trimmed) lines.push(trimmed);
+    }
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
 const MAX_DOCX_ENTRIES = 500;
 const MAX_DOCX_XML_BYTES = 10 * 1024 * 1024; // 10 MB uncompressed document.xml
 const MAX_DOCX_TOTAL_UNCOMPRESSED_BYTES = 25 * 1024 * 1024; // 25 MB total ZIP bomb guard
@@ -212,8 +254,11 @@ export async function inspectDocx(buffer) {
     const inSdt = isInsideAncestor(p, 'sdt');
     const hasProtected = hasProtectedChild(p);
 
-    if (BIB_HEADING_RE.test(trimmed)) {
+    if (!inSdt && isDocxBibHeading(trimmed)) {
       inBibliography = true;
+      currentSection = trimmed;
+    } else if (inBibliography && !inSdt && DOCX_POST_BIB_RE.test(trimmed)) {
+      inBibliography = false;
       currentSection = trimmed;
     } else if (style && /heading|judul|bab/i.test(style) && trimmed) {
       currentSection = trimmed;
@@ -253,6 +298,10 @@ export async function inspectDocx(buffer) {
   const media = fileNames.filter((f) => /^word\/media\//i.test(f));
   const tablesCount = doc.getElementsByTagNameNS(W_NS, 'tbl').length;
   const footnotesFile = zip.file('word/footnotes.xml');
+  const endnotesFile = zip.file('word/endnotes.xml');
+  const footnotesBody = await extractNotesXmlText(zip, 'word/footnotes.xml', 'footnote');
+  const endnotesBody = await extractNotesXmlText(zip, 'word/endnotes.xml', 'endnote');
+  const combinedNotesText = [footnotesBody, endnotesBody].filter(Boolean).join('\n');
   const sectPrNodes = doc.getElementsByTagNameNS(W_NS, 'sectPr');
 
   return {
@@ -267,11 +316,12 @@ export async function inspectDocx(buffer) {
       images_count: media.length,
       headers_count: headers.length,
       footers_count: footers.length,
-      has_footnotes: Boolean(footnotesFile),
+      has_footnotes: Boolean(footnotesFile || endnotesFile),
+      footnotes_text: combinedNotesText || '',
       has_styles: Boolean(zip.file('word/styles.xml')),
       has_numbering: Boolean(zip.file('word/numbering.xml')),
       section_count: sectPrNodes.length,
-      bibliography_detected: inBibliography,
+      bibliography_detected: inBibliography || blocks.some((b) => b.protection_reason === 'bibliography'),
     },
   };
 }
@@ -314,12 +364,15 @@ export async function applyDocxEdits(originalBuffer, { blockEdits = [], issueEdi
     const origText = getParagraphText(p);
     const trimmed = origText.trim();
 
-    if (BIB_HEADING_RE.test(trimmed)) {
+    const inSdt = isInsideAncestor(p, 'sdt');
+    if (!inSdt && isDocxBibHeading(trimmed)) {
       inBibliography = true;
       continue;
     }
+    if (inBibliography && !inSdt && DOCX_POST_BIB_RE.test(trimmed)) {
+      inBibliography = false;
+    }
 
-    const inSdt = isInsideAncestor(p, 'sdt');
     const protectedPara = inBibliography || inSdt || hasProtectedChild(p);
     const blockId = `paragraph_${String(i + 1).padStart(4, '0')}`;
 
@@ -446,7 +499,9 @@ export async function verifyDocxPreservation(originalBuffer, modifiedBuffer) {
     const out = [];
     for (let i = 0; i < ps.length; i++) {
       const t = getParagraphText(ps[i]).trim();
-      if (BIB_HEADING_RE.test(t)) { inBib = true; continue; }
+      const inSdt = isInsideAncestor(ps[i], 'sdt');
+      if (!inSdt && isDocxBibHeading(t)) { inBib = true; continue; }
+      if (inBib && !inSdt && DOCX_POST_BIB_RE.test(t)) { inBib = false; continue; }
       if (inBib && t) out.push(t);
     }
     return out;

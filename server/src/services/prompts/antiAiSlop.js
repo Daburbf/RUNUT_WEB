@@ -3,10 +3,14 @@
 
 export const INDONESIAN_OVERUSED_PHRASES = [
   'dalam era perkembangan teknologi saat ini',
+  'di era digital saat ini',
+  'di era modern saat ini',
   'seiring dengan perkembangan zaman',
   'tidak dapat dipungkiri bahwa',
+  'tak dapat dipungkiri bahwa',
   'perlu diketahui bahwa',
   'penting untuk dipahami bahwa',
+  'penting untuk dicatat bahwa',
   'pada dasarnya',
   'selain itu',
   'lebih lanjut',
@@ -18,6 +22,13 @@ export const INDONESIAN_OVERUSED_PHRASES = [
   'terlepas dari hal tersebut',
   'kendati demikian',
   'sehubungan dengan hal tersebut',
+  'dalam konteks ini',
+  'memainkan peran penting',
+  'berperan krusial dalam',
+  'menjadi landasan utama',
+  'membuka peluang baru',
+  'berbagai aspek kehidupan',
+  'secara signifikan meningkatkan',
 ];
 
 export const ENGLISH_OVERUSED_PHRASES = [

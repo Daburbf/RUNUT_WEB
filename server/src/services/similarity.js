@@ -8,6 +8,7 @@
 // quotations, and never fabricates similarity scores or claims Turnitin equivalence.
 import { extractDocumentUrls, fetchAndExtractSource } from './sourceFetcher.js';
 import { isStructuralLine } from './stats.js';
+import { extractDirectQuotations } from './citations.js';
 
 const WORD_RE = /[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu;
 
@@ -84,23 +85,45 @@ function cosineOverlap(wordsA, wordsB) {
 }
 
 function isInsideQuotes(text, startIdx, endIdx) {
-  const before = text.slice(0, startIdx);
-  const after = text.slice(endIdx);
-  const dblBefore = (before.match(/["“]/g) || []).length;
-  const dblAfter = (after.match(/["”]/g) || []).length;
-  if (dblBefore % 2 === 1 && dblAfter >= 1) return true;
   const snippet = text.slice(startIdx, endIdx).trim();
-  if (/^["“].*["”]$/.test(snippet)) return true;
-  const quotedMatch = snippet.match(/["“]([^"”]+)["”]/);
-  return Boolean(quotedMatch && quotedMatch[1].length >= snippet.length * 0.55);
+  if (/^["“«].*["”»]$/.test(snippet)) return true;
+  const quotedMatch = snippet.match(/["“«]([^"”»]+)["”»]/);
+  if (quotedMatch && quotedMatch[1].length >= snippet.length * 0.55) return true;
+
+  // Scope quote pairing strictly within the enclosing paragraph so an unclosed quote
+  // or curly quote pair earlier in the document never flips subsequent paragraphs.
+  const paraStart = Math.max(0, text.lastIndexOf('\n\n', Math.max(0, startIdx - 1)));
+  const paraEndRaw = text.indexOf('\n\n', endIdx);
+  const paraEnd = paraEndRaw === -1 ? text.length : paraEndRaw;
+  const before = text.slice(paraStart, startIdx);
+  const after = text.slice(endIdx, paraEnd);
+
+  // Curly double quotes “...” (open vs close balance)
+  const openCurly = (before.match(/“/g) || []).length - (before.match(/”/g) || []).length;
+  if (openCurly > 0 && after.includes('”')) return true;
+
+  // Guillemets «...»
+  const openGuill = (before.match(/«/g) || []).length - (before.match(/»/g) || []).length;
+  if (openGuill > 0 && after.includes('»')) return true;
+
+  // Straight double quotes "..."
+  const straightBefore = (before.match(/"/g) || []).length;
+  if (straightBefore % 2 === 1 && after.includes('"')) return true;
+
+  return false;
 }
 
 function hasNearbyCitation(text, startIdx, endIdx) {
-  const sameLineTail = text.slice(endIdx, Math.min(text.length, endIdx + 45)).split('\n')[0] || '';
-  const window = text.slice(startIdx, endIdx) + sameLineTail;
-  return /\([A-Z][\p{L}\s.&,-]+,\s*\d{4}[a-z]?\)/u.test(window) ||
-    /\[\d+(?:[\s,-]+\d+)*\]/.test(window) ||
-    /\b(?:menurut|according to|et al\.)\b/i.test(window);
+  const lineStart = text.lastIndexOf('\n', Math.max(0, startIdx - 1)) + 1;
+  const lineEndRaw = text.indexOf('\n', endIdx);
+  const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+  const beforeLead = text.slice(Math.max(lineStart, startIdx - 130), startIdx);
+  const afterTail = text.slice(endIdx, Math.min(lineEnd, endIdx + 90));
+  const window = `${beforeLead} ${text.slice(startIdx, endIdx)} ${afterTail}`;
+  return /\([A-ZÀ-Þ][\p{L}\s.&,'’-]+(?:,|\s+)(?:(?:18|19|20)\d{2}[a-z]?|t\.?\s*t\.?|n\.?\s*d\.?)/iu.test(window)
+    || /\b[A-ZÀ-Þ][\p{L}'’-]+(?:\s+(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+|\s*,?\s*(?:et\.?\s*al\.?|dkk\.?))?\s+\((?:(?:18|19|20)\d{2}[a-z]?|t\.?\s*t\.?|n\.?\s*d\.?)/iu.test(window)
+    || /\[\d+(?:[\s,;-]+\d+)*(?:\s*(?:,\s*(?:p\.?|pp\.?|hlm\.?|hal\.?)\s*\d+|:\s*\d+))?\]/i.test(window)
+    || /\b(?:menurut|according to|et\.?\s*al\.?|dkk\.?)\b/i.test(window);
 }
 
 function splitSentencesWithOffsets(text) {
@@ -891,6 +914,10 @@ export function analyzeSimilarity(text, {
     findings.map((f) => f.paragraph_index).filter((idx) => Number.isInteger(idx) && idx > 0),
   );
 
+  const detectedDirectQuotes = extractDirectQuotations(bodyText);
+  const directQuotationFindingsCount = findings.filter((f) => f.category === 'direct_quotation').length;
+  const totalDirectQuotations = Math.max(detectedDirectQuotes.length, directQuotationFindingsCount);
+
   return {
     corpus_compared: corpusCompared,
     reference_count: userRefCount,
@@ -930,12 +957,15 @@ export function analyzeSimilarity(text, {
       total_findings: findings.length,
       lexical_matches: lexicalFindings.length,
       semantic_matches: semanticFindings.length,
-      direct_quotations: findings.filter((f) => f.category === 'direct_quotation').length,
+      direct_quotations: totalDirectQuotations,
+      cited_direct_quotations: detectedDirectQuotes.filter((q) => q.has_citation).length,
+      uncited_direct_quotations: detectedDirectQuotes.filter((q) => !q.has_citation).length,
       properly_cited: findings.filter((f) => f.category === 'properly_cited').length,
       close_paraphrases: findings.filter((f) => f.category === 'close_paraphrase').length,
       unattributed_overlaps: findings.filter((f) => f.category === 'unattributed_overlap').length,
       repeated_phrases: findings.filter((f) => f.category === 'repeated_phrase').length,
     },
+    direct_quotations: detectedDirectQuotes.slice(0, 100),
     lexical_findings: lexicalFindings,
     semantic_findings: semanticFindings,
     findings,

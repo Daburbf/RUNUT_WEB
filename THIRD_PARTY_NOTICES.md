@@ -41,6 +41,14 @@ RUNUT integrates writing quality guidelines and editorial standards adapted from
 - **License:** Public Domain (CC0 1.0 Universal / U.S. Government Work)
 - **Scope in RUNUT:** Plain-language readability principles for institutional announcements, HR/company policies, meeting minutes, and everyday writing adapted into bilingual prompt rules for the `corporate` and `general` profiles in `server/src/services/prompts/profiles/index.js`.
 
+## 8. EYD V & KBBI National Language Standards (Badan Pengembangan dan Pembinaan Bahasa, Kemendikbudristek RI)
+- **Source:** https://ejaan.kemdikbud.go.id & https://kbbi.kemdikbud.go.id
+- **Scope in RUNUT:** Free public Indonesian spelling, affixation (K-T-S-P assimilation, `di-` prefix vs `di` preposition), pleonasme, and academic quotation/citation integrity rules integrated into `server/src/services/kbbiChecker.js` and `server/src/services/prompts/indonesianEydSkill.js`.
+
+## 9. Free Open Academic & Bibliographic Metadata APIs
+- **Services:** Crossref REST API, OpenAlex API, DataCite REST API, Unpaywall API, Semantic Scholar Academic Graph API, DOAJ API, PubMed Central ID Converter, Europe PMC REST API, arXiv Export API, and Open Library Search API.
+- **License / Access:** Public, legal, zero-cost metadata and open-access verification endpoints integrated in `server/src/services/academicSources.js` and `server/src/services/citations.js`.
+
 ---
 
-*Note: RUNUT's multi-domain profile detector, semantic preservation rules, KBBI/EYD V spelling checker, document template preservation engine, similarity/citation engines, and two-phase token transaction system are original RUNUT implementations.*
+*Note: RUNUT's multi-domain profile detector, Indonesian-focus language policy guard, semantic preservation rules, KBBI/EYD V deterministic checker, document template preservation engine, similarity/citation/quotation engines, and two-phase token transaction system are original RUNUT implementations.*

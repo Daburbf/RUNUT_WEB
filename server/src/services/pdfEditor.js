@@ -282,6 +282,82 @@ function groupItemsIntoLines(items, pageNumber, pageWidth, pageHeight, fontStyle
   }).filter((l) => l.text.length > 0);
 }
 
+// Detect genuine two-column academic journal PDF layouts (e.g. IEEE / SINTA journals)
+// so headings like "DAFTAR PUSTAKA" and wrapped references in left/right columns are
+// extracted in true reading order instead of being concatenated across the center gutter.
+function extractReadingOrderPageText(items, fallbackLines, pageNumber, pageWidth, pageHeight, fontStyles, docFontMap) {
+  const defaultText = fallbackLines.map((l) => l.text).join('\n');
+  if (!Array.isArray(items) || items.length < 16 || !pageWidth || pageWidth < 300) {
+    return defaultText;
+  }
+
+  const midX = pageWidth / 2;
+  const parsed = items
+    .filter((it) => typeof it.str === 'string' && it.str.trim().length > 0)
+    .map((it) => {
+      const tx = it.transform || [11, 0, 0, 11, 0, 0];
+      const x = tx[4] || 0;
+      const y = tx[5] || 0;
+      const w = it.width || 0;
+      return { raw: it, x, y, w, endX: x + w };
+    });
+
+  if (parsed.length < 16) return defaultText;
+
+  const leftItems = [];
+  const rightItems = [];
+  const spanItems = [];
+  for (const p of parsed) {
+    if (p.endX <= midX + 6) leftItems.push(p);
+    else if (p.x >= midX - 6) rightItems.push(p);
+    else spanItems.push(p);
+  }
+
+  // Must have clear gutter: few spanning items and substantial content in BOTH columns
+  if (spanItems.length / parsed.length > 0.2) return defaultText;
+  if (leftItems.length < 6 || rightItems.length < 6) return defaultText;
+
+  const leftLines = groupItemsIntoLines(leftItems.map((i) => i.raw), pageNumber, pageWidth, pageHeight, fontStyles, docFontMap);
+  const rightLines = groupItemsIntoLines(rightItems.map((i) => i.raw), pageNumber, pageWidth, pageHeight, fontStyles, docFontMap);
+
+  const wideLeft = leftLines.filter((l) => l.bbox.width >= pageWidth * 0.18);
+  const wideRight = rightLines.filter((l) => l.bbox.width >= pageWidth * 0.18);
+  if (wideLeft.length < 4 || wideRight.length < 4) return defaultText;
+
+  // Verify vertical overlap between left and right columns (distinguishes 2-column prose from top/bottom blocks)
+  const leftYs = leftLines.map((l) => l.bbox.y);
+  const rightYs = rightLines.map((l) => l.bbox.y);
+  let yOverlap = 0;
+  for (const ly of leftYs) {
+    if (rightYs.some((ry) => Math.abs(ly - ry) <= 10)) yOverlap += 1;
+  }
+  if (yOverlap < 4) return defaultText;
+
+  const colTopY = Math.max(Math.max(...leftYs), Math.max(...rightYs));
+  const colBotY = Math.min(Math.min(...leftYs), Math.min(...rightYs));
+
+  const headerItems = spanItems.filter((s) => s.y >= colTopY - 4);
+  const footerItems = spanItems.filter((s) => s.y < colBotY + 4);
+  const midSpanItems = spanItems.filter((s) => s.y < colTopY - 4 && s.y >= colBotY + 4);
+
+  // If many mid-page lines span across the center gutter, this is NOT a 2-column layout
+  if (midSpanItems.length > 3) return defaultText;
+
+  const headerLines = headerItems.length
+    ? groupItemsIntoLines(headerItems.map((i) => i.raw), pageNumber, pageWidth, pageHeight, fontStyles, docFontMap)
+    : [];
+  const footerLines = footerItems.length
+    ? groupItemsIntoLines(footerItems.map((i) => i.raw), pageNumber, pageWidth, pageHeight, fontStyles, docFontMap)
+    : [];
+
+  return [
+    ...headerLines.map((l) => l.text),
+    ...leftLines.map((l) => l.text),
+    ...rightLines.map((l) => l.text),
+    ...footerLines.map((l) => l.text),
+  ].filter(Boolean).join('\n');
+}
+
 // Group consecutive lines on the same page into multi-line paragraph regions,
 // detecting line spacing, paragraph boundaries, alignment, and available vertical space.
 function groupLinesIntoParagraphs(lines, pageNumber, pageWidth, pageHeight) {
@@ -483,7 +559,7 @@ export async function inspectPdf(buffer) {
     }
 
     const paragraphs = groupLinesIntoParagraphs(lines, p, width, height);
-    const pageText = lines.map((l) => l.text).join('\n');
+    const pageText = extractReadingOrderPageText(textContent.items || [], lines, p, width, height, textContent.styles || {}, fontMap);
     const charCount = pageText.replace(/\s+/g, '').length;
     const pageHasPlaceholder = Boolean(pageText.match(PLACEHOLDER_RE));
     const isScannedPage = charCount < 25 && !pageHasPlaceholder;

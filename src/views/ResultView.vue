@@ -1052,11 +1052,65 @@ async function copyRevised() {
                     <dt class="text-black/50">Tanpa Sitasi</dt>
                     <dd class="mt-0.5 text-sm font-black text-[#FF3000]">{{ similarityReport.summary?.unattributed_overlaps ?? 0 }}</dd>
                   </div>
-                  <div v-if="similarityReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
+                  <div v-if="citationReport || similarityReport" class="border border-black/15 bg-[#F8F8F8] p-2.5">
                     <dt class="text-black/50">Kutipan Langsung</dt>
-                    <dd class="mt-0.5 text-sm font-black">{{ similarityReport.summary?.direct_quotations ?? 0 }}</dd>
+                    <dd class="mt-0.5 text-sm font-black">
+                      {{ citationReport?.direct_quotations_count ?? similarityReport?.summary?.direct_quotations ?? 0 }}
+                    </dd>
                   </div>
                 </dl>
+
+                <div v-if="citationReport?.direct_quotations?.length" class="mt-3 border border-black/15 bg-[#FAFAFA] p-3 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/70">
+                      Kutipan Langsung Terdeteksi ({{ citationReport.direct_quotations.length }})
+                    </p>
+                    <div class="flex flex-wrap gap-1.5 font-mono text-[9px] font-bold uppercase">
+                      <span class="bg-emerald-100 px-1.5 py-0.5 text-emerald-900">
+                        Bersitasi: {{ citationReport.cited_quotations_count ?? 0 }}
+                      </span>
+                      <span
+                        v-if="(citationReport.uncited_quotations_count ?? 0) > 0"
+                        class="bg-amber-100 px-1.5 py-0.5 text-amber-950"
+                      >
+                        Tanpa Sitasi: {{ citationReport.uncited_quotations_count }}
+                      </span>
+                    </div>
+                  </div>
+                  <ul class="mt-2 max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                    <li
+                      v-for="(q, qIdx) in citationReport.direct_quotations"
+                      :key="qIdx"
+                      class="flex flex-wrap items-start justify-between gap-2 border border-black/10 bg-white px-2.5 py-2"
+                    >
+                      <p class="min-w-0 flex-1 italic text-black/85">{{ q.text }}</p>
+                      <div class="flex shrink-0 flex-wrap items-center gap-1 font-mono text-[9px] font-bold uppercase">
+                        <span
+                          :class="[
+                            'px-1.5 py-0.5',
+                            q.has_citation ? 'bg-emerald-100 text-emerald-900' : 'bg-red-100 text-red-800',
+                          ]"
+                        >
+                          {{ q.has_citation ? (q.citation || 'Bersitasi') : 'Tanpa Sitasi' }}
+                        </span>
+                        <span v-if="q.has_page_number" class="bg-black/5 px-1.5 py-0.5 text-black/70">
+                          Ada Hal.
+                        </span>
+                      </div>
+                    </li>
+                  </ul>
+                </div>
+
+                <div v-if="citationReport?.metadata_mismatches?.length" class="mt-3 border border-amber-800/30 bg-amber-50 p-3 text-xs">
+                  <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-amber-900">
+                    Ketidaksesuaian Metadata Sitasi / Pustaka ({{ citationReport.metadata_mismatches.length }})
+                  </p>
+                  <ul class="mt-1.5 space-y-1 text-[11px] text-amber-950">
+                    <li v-for="(mm, idx) in citationReport.metadata_mismatches" :key="idx">
+                      • {{ mm.message }}
+                    </li>
+                  </ul>
+                </div>
 
                 <div v-if="citationReport?.missing_references?.length" class="mt-3 border border-red-800/30 bg-red-50 p-3 text-xs">
                   <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-red-800">
@@ -1070,9 +1124,17 @@ async function copyRevised() {
                 </div>
 
                 <div v-if="citationReport?.bibliography_verification?.length" class="mt-4 border-t border-black/15 pt-3">
-                  <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/60">
-                    Daftar Pustaka &amp; Verifikasi Tautan ({{ citationReport.bibliography_verification.length }})
-                  </p>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="font-mono text-[10px] font-bold uppercase tracking-wider text-black/60">
+                      Daftar Pustaka &amp; Verifikasi Tautan ({{ citationReport.bibliography_verification.length }})
+                    </p>
+                    <span
+                      v-if="citationReport.bibliography_auto_detected"
+                      class="bg-black/5 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-black/65"
+                    >
+                      Terdeteksi Otomatis
+                    </span>
+                  </div>
                   <ul class="mt-2.5 grid max-h-80 gap-2.5 overflow-y-auto pr-1 text-xs md:grid-cols-2">
                     <li
                       v-for="refItem in citationReport.bibliography_verification"
@@ -1085,15 +1147,27 @@ async function copyRevised() {
                           <span
                             :class="[
                               'px-1.5 py-0.5',
-                              (refItem.verification_status === 'verified' || refItem.verification_status === 'partially_verified') && refItem.matched_url
+                              refItem.verification_status === 'verified'
                                 ? 'bg-emerald-100 text-emerald-900'
-                                : 'bg-red-100 text-red-800',
+                                : (refItem.verification_status === 'partially_verified'
+                                  ? 'bg-teal-100 text-teal-900'
+                                  : (refItem.verification_status === 'metadata_mismatch'
+                                    ? 'bg-amber-100 text-amber-950'
+                                    : (refItem.verification_status === 'unverified'
+                                      ? 'bg-black/10 text-black/70'
+                                      : 'bg-red-100 text-red-800'))),
                             ]"
                           >
                             {{
-                              (refItem.verification_status === 'verified' || refItem.verification_status === 'partially_verified') && refItem.matched_url
+                              refItem.verification_status === 'verified'
                                 ? 'Verified'
-                                : 'Tidak Terverifikasi'
+                                : (refItem.verification_status === 'partially_verified'
+                                  ? 'Terverifikasi Sebagian'
+                                  : (refItem.verification_status === 'metadata_mismatch'
+                                    ? 'Beda Metadata'
+                                    : (refItem.verification_status === 'unverified'
+                                      ? 'Belum Diverifikasi'
+                                      : 'Tidak Ditemukan')))
                             }}
                           </span>
                           <span

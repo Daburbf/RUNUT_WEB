@@ -634,11 +634,48 @@ export function extractJson(raw) {
   throw new AiError('Respons model bukan JSON valid.', { code: 'AI_BAD_JSON', retryable: true });
 }
 
+async function readBodyWithSignal(res, signal) {
+  if (signal?.aborted) {
+    const err = new Error('The operation was aborted.');
+    err.name = 'AbortError';
+    throw err;
+  }
+  const readPromise = typeof res.text === 'function'
+    ? res.text()
+    : (typeof res.json === 'function' ? res.json().then((d) => JSON.stringify(d)) : Promise.resolve(''));
+
+  if (!signal) return readPromise;
+
+  let onAbort;
+  const abortPromise = new Promise((_, reject) => {
+    onAbort = () => {
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+  try {
+    return await Promise.race([readPromise, abortPromise]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (signal.aborted && typeof res.body?.cancel === 'function') {
+      res.body.cancel().catch(() => {});
+    }
+  }
+}
+
 async function postJson(url, { headers, body, timeoutMs, fetchImpl = fetch }) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    return await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+    const res = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+    // Keep the timeout active through full response body reading: streaming proxies
+    // (e.g. api.siboi.dev SSE text/event-stream) send HTTP 200 headers immediately and
+    // can otherwise stall indefinitely on `: keep-alive` chunks.
+    const rawBody = await readBodyWithSignal(res, ctrl.signal);
+    return { res, rawBody };
   } finally {
     clearTimeout(timer);
   }
@@ -661,8 +698,13 @@ function explainHttpStatus(status, body, provider, model, headers = null) {
       { code: 'AI_MODEL_NOT_FOUND', status: 503, retryable: true, provider, model },
     );
   }
+  const isExplicitDailyQuota = /daily|per day|perday|free-models-per-day|generaterequestsperday/i.test(lower);
   const isDailyOrAccountQuota = status === 402
-    || (status === 429 && /quota|credit|exhausted|balance|insufficient|daily limit|free-models-per-day|per day/i.test(lower));
+    || (status === 429 && (
+      provider === 'gemini'
+        ? isExplicitDailyQuota
+        : /quota|credit|exhausted|balance|insufficient|daily limit|free-models-per-day|per day/i.test(lower)
+    ));
   if (isDailyOrAccountQuota) {
     return new AiError(
       `Kuota provider AI (${provider}) habis atau terlampaui (HTTP ${status}).`,
@@ -674,7 +716,9 @@ function explainHttpStatus(status, body, provider, model, headers = null) {
         model,
         retryAfter: rl.retryAfterSeconds,
         estimatedRetryAt: rl.resetTimestamp,
-        accountLevel: provider === 'openrouter' || /daily|account|quota/i.test(lower),
+        // Google AI Studio Free Tier quotas are per-model (sharedAccountQuota=false):
+        // never lock out other Gemini models when one model hits 429.
+        accountLevel: provider === 'openrouter' || (provider !== 'gemini' && /daily|account|quota/i.test(lower)),
       },
     );
   }
@@ -880,6 +924,7 @@ async function invokeSingleProvider(cfg, {
     : Math.max(0, Math.min(2, Number(maxRetries) || 0));
   let attempt = 0;
   let allowResponseFormat = Boolean(useResponseFormat && cfg.supportsResponseFormat);
+  let allowReasoningEffort = true;
 
   while (true) {
     const body = {
@@ -893,18 +938,23 @@ async function invokeSingleProvider(cfg, {
     if (allowResponseFormat) {
       body.response_format = { type: 'json_object' };
     }
-    if (cfg.provider === 'openai' && /deepseek/i.test(cfg.model)) {
-      body.reasoning_effort = 'none';
+    if (allowReasoningEffort) {
+      if (cfg.provider === 'openai' && /deepseek/i.test(cfg.model)) {
+        body.reasoning_effort = 'none';
+      } else if (cfg.provider === 'gemini' && !/flash-lite/i.test(cfg.model)) {
+        body.reasoning_effort = 'low';
+      }
     }
 
     let res;
+    let rawBody = '';
     try {
-      res = await postJson(cfg.impl.endpoint(cfg.baseUrl), {
+      ({ res, rawBody } = await postJson(cfg.impl.endpoint(cfg.baseUrl), {
         headers,
         body,
         timeoutMs: cfg.timeoutMs,
         fetchImpl,
-      });
+      }));
     } catch (err) {
       if (err?.name === 'AbortError') {
         if (process.env.VERCEL) {
@@ -912,7 +962,7 @@ async function invokeSingleProvider(cfg, {
             provider: cfg.provider,
             model: cfg.model,
             rateLimitType: 'timeout',
-            cooldownMs: 90_000,
+            cooldownMs: 180_000,
           });
         }
         throw new AiError(`Permintaan AI (${cfg.provider}/${cfg.model}) melewati batas waktu ${cfg.timeoutMs} ms.`, {
@@ -933,10 +983,15 @@ async function invokeSingleProvider(cfg, {
     }
 
     if (!res.ok) {
-      const errBody = await res.text().catch(() => '');
+      const errBody = String(rawBody || '');
       // If provider rejects response_format parameter, retry once without it
       if (res.status === 400 && allowResponseFormat && /response_format|json_object/i.test(errBody)) {
         allowResponseFormat = false;
+        continue;
+      }
+      // If provider/model rejects reasoning_effort parameter, retry once without it
+      if (res.status === 400 && allowReasoningEffort && /reasoning_effort/i.test(errBody)) {
+        allowReasoningEffort = false;
         continue;
       }
 
@@ -964,10 +1019,9 @@ async function invokeSingleProvider(cfg, {
       throw aiErr;
     }
 
-    const rawBody = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
     const data = rawBody
       ? parseChatCompletionBody(rawBody)
-      : (typeof res.json === 'function' ? await res.json().catch(() => null) : null);
+      : null;
     const choice = data?.choices?.[0];
     const content = choice?.message?.content;
     if (choice?.finish_reason === 'length') {
@@ -1167,7 +1221,7 @@ export async function callStructuredAi({
     attemptsMade += 1;
     const isFallbackAttempt = attemptsMade > 1 || !candidate.isPrimary;
     const hasMoreFallbacks = idx + 1 < candidates.length;
-    const vercelTimeoutCap = isFallbackAttempt ? 30000 : (hasMoreFallbacks ? 150000 : 180000);
+    const vercelTimeoutCap = isFallbackAttempt ? 35000 : (hasMoreFallbacks ? 28000 : 120000);
     const effectiveCandidate = process.env.VERCEL
       ? { ...candidate, timeoutMs: Math.min(candidate.timeoutMs || vercelTimeoutCap, vercelTimeoutCap) }
       : candidate;
@@ -1365,6 +1419,7 @@ export async function analyzeWithProvider(
     sectionContext: sectionHint,
   });
 
+  const isCompact = Boolean(process.env.VERCEL);
   const systemPrompt = buildWritingSystemPrompt({
     language: detectedLang,
     documentType: detectedType,
@@ -1373,13 +1428,14 @@ export async function analyzeWithProvider(
     tone,
     audience,
     purpose,
-    compact: Boolean(process.env.VERCEL),
+    compact: isCompact,
   });
   const userPrompt = buildWritingUserPrompt(text, {
     maxIssues,
     evidence,
     language: detectedLang,
-    sectionHint: sectionHint || JSON.stringify(editingSpec),
+    sectionHint: isCompact ? sectionHint : (sectionHint || JSON.stringify(editingSpec)),
+    compact: isCompact,
   });
 
   const result = await callStructuredAi({

@@ -21,7 +21,82 @@ const extracting = ref(false)
 const showRules = ref(false)
 const error = ref('')
 const autoFilledTitle = ref('')
+const serverLanguageCheck = ref(null)
+const lastEstimatedText = ref('')
 let alive = true
+
+const FE_ID_WORDS = new Set([
+  'yang', 'dan', 'di', 'ke', 'dari', 'untuk', 'pada', 'dengan', 'dalam', 'adalah', 'ini', 'itu',
+  'oleh', 'tidak', 'juga', 'sebagai', 'dapat', 'atau', 'karena', 'bahwa', 'telah', 'akan', 'sudah',
+  'menjadi', 'lebih', 'sangat', 'tersebut', 'secara', 'antara', 'melalui', 'terhadap', 'berdasarkan',
+  'serta', 'namun', 'tetapi', 'jika', 'maka', 'agar', 'sehingga', 'merupakan', 'memiliki', 'menggunakan',
+  'dilakukan', 'menunjukkan', 'penelitian', 'metode', 'hasil', 'kesimpulan', 'pembahasan', 'sistem',
+  'analisis', 'evaluasi', 'tujuan', 'masalah', 'laporan', 'dokumen', 'mahasiswa', 'pendidikan',
+  'masyarakat', 'pemerintah', 'kebijakan', 'kalimat', 'paragraf', 'bahasa', 'tulisan', 'naskah',
+  'sumber', 'kutipan', 'sitasi', 'daftar', 'pustaka', 'seluruh', 'setiap', 'beberapa', 'banyak',
+  'sebagian', 'harus', 'perlu', 'bisa', 'mampu', 'menurut', 'abstrak', 'skripsi', 'jurnal',
+])
+const FE_EN_FUNC_WORDS = new Set([
+  'the', 'and', 'of', 'to', 'in', 'is', 'are', 'was', 'were', 'be', 'been', 'being',
+  'that', 'this', 'these', 'those', 'for', 'with', 'from', 'by', 'on', 'at', 'an',
+  'have', 'has', 'had', 'which', 'who', 'their', 'there', 'they', 'them', 'we', 'our',
+  'you', 'your', 'it', 'its', 'not', 'but', 'or', 'if', 'than', 'then', 'when', 'where',
+  'while', 'although', 'however', 'therefore', 'moreover', 'furthermore', 'because', 'since',
+  'between', 'through', 'during', 'without', 'within', 'into', 'about', 'such', 'each',
+  'both', 'many', 'most', 'some', 'other', 'can', 'could', 'may', 'might', 'must', 'should',
+  'will', 'would', 'does', 'did', 'using', 'used', 'across', 'also', 'only', 'very',
+])
+const FE_BIB_LINE_RE = /^(?:\s*)(?:(?:#{1,4}\s*)?(?:(?:bab|chapter)\s+[ivxlcdm0-9]+[.\s:-]*)?(?:(?:\d+(?:\.\d+)*|[ivxlcdm]+|[a-z])[.)]\s*)?)(?:daftar\s+(?:pustaka|referensi|kepustakaan|rujukan)|referensi|refrensi|references|bibliography|works\s+cited)\s*:?\s*$/i
+
+function checkIndonesianFocusLocal(rawText) {
+  const src = String(rawText || '')
+  if (!src.trim()) return { allowed: true, isPartialEnglish: false, reason: '' }
+  const lines = src.split('\n')
+  let bibOffset = -1
+  let offset = 0
+  for (const line of lines) {
+    const t = line.trim()
+    if (t && !/(?:\.{2,}\s*\d+\s*$|\s{3,}\d+\s*$)/.test(t) && FE_BIB_LINE_RE.test(t)) {
+      bibOffset = offset
+    }
+    offset += line.length + 1
+  }
+  const body = (bibOffset > 0 ? src.slice(0, bibOffset) : src)
+    .replace(/https?:\/\/\S+|www\.\S+|\b10\.\d{4,9}\/\S+/gi, ' ')
+  const allLetters = body.match(/\p{L}/gu) || []
+  const nonLatin = body.match(/[\p{Script=Arabic}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Cyrillic}\p{Script=Devanagari}\p{Script=Thai}\p{Script=Greek}]/gu) || []
+  const tokens = body.toLowerCase().match(/[\p{L}]+/gu) || []
+  let idCount = 0
+  let enFunc = 0
+  for (const tok of tokens) {
+    if (FE_ID_WORDS.has(tok) || (tok.length >= 6 && /(?:kan|nya)$/.test(tok) && /^(?:mem|men|meng|meny|ber|ter|di|ke|pe)/.test(tok))) {
+      idCount += 1
+    } else if (FE_EN_FUNC_WORDS.has(tok)) {
+      enFunc += 1
+    }
+  }
+  if (allLetters.length >= 60 && nonLatin.length / allLetters.length >= 0.7 && idCount < 4) {
+    return {
+      allowed: false,
+      isPartialEnglish: false,
+      reason: 'Dokumen ini terdeteksi bukan berbahasa Indonesia. RUNUT difokuskan untuk tulisan berbahasa Indonesia; sebagian istilah atau kutipan asing tetap diperbolehkan.',
+    }
+  }
+  const total = idCount + enFunc
+  const enRatio = total > 0 ? enFunc / total : 0
+  const enDensity = tokens.length > 0 ? enFunc / tokens.length : 0
+  const blocked = (enFunc >= 5 && enRatio >= 0.80 && (idCount <= 3 || idCount / Math.max(1, total) <= 0.16))
+    || (enFunc >= 4 && idCount === 0 && enDensity >= 0.12)
+  if (blocked) {
+    return {
+      allowed: false,
+      isPartialEnglish: false,
+      reason: `Dokumen ini terdeteksi ditulis penuh dalam bahasa Inggris (~${Math.round(enRatio * 100)}%). RUNUT difokuskan untuk tulisan berbahasa Indonesia; sebagian teks Inggris (abstrak, istilah teknis, atau kutipan) tetap diperbolehkan.`,
+    }
+  }
+  const isPartialEnglish = enFunc >= 5 && enRatio >= 0.12
+  return { allowed: true, isPartialEnglish, reason: '' }
+}
 
 onMounted(() => {
   auth.refreshProfile()
@@ -51,6 +126,17 @@ const balanceAfter = computed(() => balance.value - tokenCost.value)
 const isInsufficient = computed(() => words.value >= MIN_ANALYSIS_WORDS && tokenCost.value > balance.value)
 const isTooShort = computed(() => words.value > 0 && words.value < MIN_ANALYSIS_WORDS)
 const isTooLarge = computed(() => chars.value > AI_MAX_CHARS)
+const localLanguageCheck = computed(() => (words.value >= MIN_ANALYSIS_WORDS ? checkIndonesianFocusLocal(text.value) : { allowed: true, isPartialEnglish: false, reason: '' }))
+const isUnsupportedLanguage = computed(() => {
+  if (serverLanguageCheck.value && serverLanguageCheck.value.allowed === false) return true
+  return !localLanguageCheck.value.allowed
+})
+const languageWarningText = computed(() => {
+  if (serverLanguageCheck.value && serverLanguageCheck.value.allowed === false) {
+    return serverLanguageCheck.value.reason || localLanguageCheck.value.reason
+  }
+  return localLanguageCheck.value.reason
+})
 const running = computed(() => job.status === 'running')
 
 const buttonLabel = computed(() => {
@@ -71,6 +157,10 @@ async function run() {
   }
   if (isTooLarge.value) {
     error.value = `Teks melebihi batas maksimum ${AI_MAX_CHARS.toLocaleString('id-ID')} karakter.`
+    return
+  }
+  if (isUnsupportedLanguage.value) {
+    error.value = languageWarningText.value || 'Dokumen penuh berbahasa Inggris tidak dapat dianalisis. RUNUT difokuskan untuk tulisan berbahasa Indonesia.'
     return
   }
   if (!aiConsent.value) {
@@ -112,8 +202,10 @@ async function onFile(e) {
   try {
     const est = await estimateJob({ file: f })
     if (typeof est.extracted_text === 'string') {
+      lastEstimatedText.value = est.extracted_text
       text.value = est.extracted_text
     }
+    serverLanguageCheck.value = est.language_check || null
     if (!title.value.trim() || (autoFilledTitle.value && title.value === autoFilledTitle.value)) {
       const nextTitle = est.title || f.name.replace(/\.(txt|doc|docx|pdf)$/i, '')
       title.value = nextTitle
@@ -146,10 +238,15 @@ function clearDraft() {
   text.value = ''
   file.value = null
   autoFilledTitle.value = ''
+  lastEstimatedText.value = ''
+  serverLanguageCheck.value = null
   error.value = ''
 }
 
 watch(() => text.value, (val) => {
+  if (val !== lastEstimatedText.value) {
+    serverLanguageCheck.value = null
+  }
   if (!String(val || '').trim() && autoFilledTitle.value && title.value === autoFilledTitle.value) {
     title.value = ''
     file.value = null
@@ -208,6 +305,7 @@ watch(() => text.value, (val) => {
           <span><strong class="text-[#FF3000]">■</strong> Minimal {{ MIN_ANALYSIS_WORDS }} kata</span>
           <span><strong class="text-[#FF3000]">■</strong> Maks {{ AI_MAX_CHARS.toLocaleString('id-ID') }} karakter</span>
           <span><strong class="text-[#FF3000]">■</strong> Berkas .TXT, .DOC, .DOCX, .PDF (Maks 5 MB)</span>
+          <span><strong class="text-[#FF3000]">■</strong> Fokus Bahasa Indonesia (sebagian istilah/abstrak Inggris diperbolehkan)</span>
           <span><strong class="text-[#FF3000]">■</strong> Saldo dipotong hanya saat analisis dimulai</span>
           <span><strong class="text-[#FF3000]">■</strong> Unduh dokumen revisi: 1 token (dipotong saat tersimpan)</span>
         </div>
@@ -318,13 +416,21 @@ watch(() => text.value, (val) => {
             <i class="fa-solid fa-coins"></i>Isi Token ({{ tokenCost }} Token Dibutuhkan)
           </BaseButton>
           <BaseButton
-            :disabled="running || extracting || isTooShort || isTooLarge || words < MIN_ANALYSIS_WORDS || isInsufficient || !aiConsent"
+            :disabled="running || extracting || isTooShort || isTooLarge || isUnsupportedLanguage || words < MIN_ANALYSIS_WORDS || isInsufficient || !aiConsent"
             @click="run"
           >
             <i :class="['fa-solid', running ? 'fa-circle-notch fa-spin' : 'fa-wand-magic-sparkles']"></i>
             {{ buttonLabel }}
           </BaseButton>
         </div>
+      </div>
+
+      <!-- Peringatan Bahasa Tidak Didukung (Full Bahasa Inggris) -->
+      <div v-if="isUnsupportedLanguage" class="flex flex-wrap items-center justify-between gap-3 border-t-2 border-[#FF3000] bg-[#FFF6F3] px-4 py-3 sm:px-6" role="alert">
+        <p class="text-xs font-bold leading-relaxed text-black">
+          <i class="fa-solid fa-language mr-1.5 text-[#FF3000]"></i>
+          {{ languageWarningText }}
+        </p>
       </div>
 
       <!-- Peringatan Saldo Tidak Mencukupi -->
@@ -350,7 +456,7 @@ watch(() => text.value, (val) => {
           <i class="fa-solid fa-circle-exclamation mr-2 text-[#FF3000]"></i>{{ error || job.error }}
         </p>
         <button
-          v-if="!isInsufficient && job.errorCode !== 'INSUFFICIENT_TOKENS'"
+          v-if="!isInsufficient && job.errorCode !== 'INSUFFICIENT_TOKENS' && job.errorCode !== 'UNSUPPORTED_LANGUAGE'"
           type="button"
           class="border border-white px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-widest hover:bg-[#FF3000] hover:border-[#FF3000]"
           @click="run"

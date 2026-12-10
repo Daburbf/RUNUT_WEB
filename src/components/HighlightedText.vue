@@ -135,8 +135,55 @@ const deterministicMarks = computed(() => {
     }
   }
 
-  // 3. Kutipan bersitasi benar (Hijau): sorot sitasi valid dalam teks yang terhubung ke Daftar Pustaka
-  if (st.citation_report?.bibliography_found && (st.citation_report?.in_text_count || 0) > 0) {
+  // 3. Kutipan Langsung & Sitasi Valid (Hijau / Terakota): gunakan posisi presisi dari citation_report
+  const directQuotes = st.citation_report?.direct_quotations || st.similarity_report?.direct_quotations || []
+  for (const q of directQuotes.slice(0, 60)) {
+    if (
+      Number.isInteger(q.start_pos)
+      && Number.isInteger(q.end_pos)
+      && q.start_pos >= 0
+      && q.end_pos > q.start_pos
+      && q.end_pos <= bodyEnd
+    ) {
+      out.push({
+        s: q.start_pos,
+        e: q.end_pos,
+        priority: q.has_citation ? 3 : 2,
+        color: q.has_citation ? 'var(--hl-safe-color)' : 'var(--hl-citation-color)',
+        bg: q.has_citation ? 'var(--hl-safe-bg)' : 'var(--hl-citation-bg)',
+        badge: q.has_citation ? 'Kutipan Langsung Bersitasi' : 'Kutipan Langsung Tanpa Sitasi',
+        title: q.has_citation
+          ? `Kutipan langsung bersitasi (${q.citation || 'sumber terdeteksi'})${q.has_page_number ? ' dengan nomor halaman' : ''}`
+          : 'Kutipan langsung terdeteksi tanpa sitasi sumber yang jelas di sekitarnya.',
+      })
+    }
+  }
+
+  const inTextList = st.citation_report?.in_text_citations || []
+  if (inTextList.length > 0) {
+    let citeMarkCount = 0
+    for (const c of inTextList) {
+      if (c.from_footnote || citeMarkCount >= 80) continue
+      const s = c.position
+      const e = c.end_position
+      if (Number.isInteger(s) && Number.isInteger(e) && s >= 0 && e > s && e <= bodyEnd && !isInsideStructuralLine(text, s)) {
+        if (c.matched || !st.citation_report?.bibliography_found) {
+          out.push({
+            s,
+            e,
+            priority: 3,
+            color: 'var(--hl-safe-color)',
+            bg: 'var(--hl-safe-bg)',
+            badge: 'Aman / Sitasi Terdeteksi',
+            title: c.matched
+              ? `Sitasi terhubung ke Daftar Pustaka: ${c.raw}`
+              : `Sitasi dalam teks terdeteksi: ${c.raw}`,
+          })
+          citeMarkCount += 1
+        }
+      }
+    }
+  } else if (st.citation_report?.bibliography_found && (st.citation_report?.in_text_count || 0) > 0) {
     const missingSet = new Set(missingRefs.map((m) => String(typeof m === 'string' ? m : (m?.citation || '')).toLowerCase()))
     const validCiteRe = /\([A-ZÀ-Þ][\p{L}'’\- ]{1,45}(?:(?:et\.?\s*al\.?|dkk\.?)|(?:&|and|dan)\s+[A-ZÀ-Þ][\p{L}'’-]+)?,\s*(?:19|20)\d{2}[a-z]?\)/gu
     const bodyHay = text.slice(0, bodyEnd)
